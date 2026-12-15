@@ -144,17 +144,42 @@ def find_artifact(ds, name):
             return p
     return None
 
+def _coerce_bool(df, col):
+    if col in df.columns and df[col].dtype == object:
+        df[col] = df[col].astype(str).str.strip().str.lower().isin(['true', '1', 'yes'])
+    return df
+
 def load_dataset(ds, classes):
     """Build val/test utterance dfs + preds dfs purely from Phase-1 CSVs."""
-    need = ['preds_roberta.csv', 'preds_roberta_val.csv', 'cross_model_analysis.csv']
-    paths = {n: find_artifact(ds, n) for n in need}
-    missing = [n for n, p in paths.items() if p is None]
+    need = ['preds_roberta.csv', 'preds_roberta_val.csv']
+    paths = {n: find_artifact(ds, n) for n in ['preds_roberta.csv',
+                                             'preds_roberta_val.csv',
+                                             'cross_model_analysis.csv']}
+    missing = [n for n in need if paths[n] is None]
     if missing:
         print(f'[{ds}] MISSING artifacts: {missing} — looked in {REPO}/artifacts/{ds} and {OUT}/{ds}')
         return None
-    test_preds = pd.read_csv(paths['preds_roberta.csv'])
-    val_preds  = pd.read_csv(paths['preds_roberta_val.csv'])
-    ca         = pd.read_csv(paths['cross_model_analysis.csv'])
+    test_preds = _coerce_bool(pd.read_csv(paths['preds_roberta.csv']), 'is_correct')
+    val_preds  = _coerce_bool(pd.read_csv(paths['preds_roberta_val.csv']), 'is_correct')
+    if paths['cross_model_analysis.csv'] is not None:
+        ca = _coerce_bool(pd.read_csv(paths['cross_model_analysis.csv']), 'is_correct_roberta')
+    else:
+        # single-model run: synthesize a phase2-compatible ca frame
+        ca = pd.DataFrame({
+            'utterance_id': test_preds.utterance_id,
+            'text': test_preds.text,
+            'true_label': test_preds.true_label,
+            'correct_count': test_preds.is_correct.astype(int),
+            'agreement_bucket': np.where(test_preds.is_correct,
+                                         'roberta_correct', 'roberta_incorrect'),
+            'is_correct_roberta': test_preds.is_correct,
+            'pred_roberta': test_preds.pred_label,
+            'top1_score_roberta': test_preds.top1_score,
+            'top2_class_roberta': test_preds.top2_class,
+            'top2_score_roberta': test_preds.top2_score,
+            'margin_roberta': test_preds.margin,
+        })
+        print(f'[{ds}] cross_model_analysis.csv absent — synthesized single-model ca')
     val_df  = val_preds[['utterance_id', 'text']].copy()
     test_df = test_preds[['utterance_id', 'text']].copy()
     print(f'[{ds}] val={len(val_df)} test={len(test_df)} | classes={classes}')
