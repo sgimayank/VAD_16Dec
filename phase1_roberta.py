@@ -380,7 +380,8 @@ def train_one_model(train_df, val_df, test_df, classes, outdir, tag):
     ], weight_decay=WD)
 
     tr_loader, _ = make_loaders(train_df, val_df, tok, l2i)
-    total_steps = EPOCHS * len(tr_loader)
+    opt_steps_per_epoch = (len(tr_loader) + ACCUM - 1) // ACCUM
+    total_steps = EPOCHS * opt_steps_per_epoch
     sched = get_linear_schedule_with_warmup(
         opt, int(WARMUP_FRAC * total_steps), total_steps)
     scaler = torch.amp.GradScaler('cuda', enabled=(DEVICE == 'cuda'))
