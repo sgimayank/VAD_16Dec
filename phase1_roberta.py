@@ -90,28 +90,32 @@ IEM_DRIVE_IDS = [
 EMOTIONS_JSON_URL = ('https://raw.githubusercontent.com/tae898/multimodal-datasets'
                      '/main/IEMOCAP/emotions.json')
 
-def _try_drive_mount():
-    """Mount Drive if available; return list of candidate tar paths on MyDrive."""
-    try:
-        from google.colab import drive
-        if not Path('/content/drive/MyDrive').exists():
-            print('mounting Google Drive...', flush=True)
-            drive.mount('/content/drive')
-    except Exception as e:
-        print('drive mount skipped:', e)
-        return []
+def _drive_tar_candidates():
     base = Path('/content/drive/MyDrive')
+    if not base.exists():
+        return []
     cands = []
     for folder in ['DatabaseSource', 'PhD_Source/Database', 'Database']:
         for name in ['iemocap_text_audio.tar.gz', 'iemocap_audio.tar.gz']:
             cands.append(base / folder / name)
-    # also search one level deep for the DatabaseSource folder
-    if base.exists():
-        for p in base.glob('*/iemocap_text_audio.tar.gz'):
-            cands.append(p)
-        for p in base.glob('*/iemocap_audio.tar.gz'):
-            cands.append(p)
+    for p in base.glob('*/iemocap_text_audio.tar.gz'):
+        cands.append(p)
+    for p in base.glob('*/iemocap_audio.tar.gz'):
+        cands.append(p)
     return cands
+
+def _try_drive_mount():
+    """Last-resort mount — may require interactive auth; fails fast if not."""
+    try:
+        from google.colab import drive
+        if Path('/content/drive/MyDrive').exists():
+            return _drive_tar_candidates()
+        print('attempting Google Drive mount (may need auth in notebook)...', flush=True)
+        drive.mount('/content/drive')
+    except Exception as e:
+        print('drive mount skipped:', repr(e)[:120])
+        return []
+    return _drive_tar_candidates()
 
 def _try_r2_download(dest):
     """R2 fallback — only if creds are in env (never hardcode secrets)."""
@@ -139,10 +143,12 @@ def get_iemocap_tar():
         if Path(c).exists() and Path(c).stat().st_size > 1e9:
             print('using existing tar:', c, flush=True)
             return Path(c)
-    for c in _try_drive_mount():
+    # already-mounted Drive (no auth prompt)
+    for c in _drive_tar_candidates():
         if c.exists() and c.stat().st_size > 1e9:
             print('using Drive tar:', c, flush=True)
             return c
+    # public gdown IDs (no auth)
     dest = Path('/content/iemocap_text_audio.tar.gz')
     for fid in IEM_DRIVE_IDS:
         try:
@@ -154,6 +160,11 @@ def get_iemocap_tar():
                 return dest
         except Exception as e:
             print(f'gdown {fid} failed: {e}')
+    # interactive Drive mount (last resort before R2)
+    for c in _try_drive_mount():
+        if c.exists() and c.stat().st_size > 1e9:
+            print('using Drive tar:', c, flush=True)
+            return c
     if _try_r2_download(dest) and dest.exists():
         return dest
     raise SystemExit('IEMOCAP tar not found. Mount Drive (DatabaseSource/) or place '
