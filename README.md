@@ -1,21 +1,37 @@
 # VAD_16Dec
 
-Phase 2 pipeline: Contextual Affective Surprisal — word-by-word RoBERTa-base MLM
-masking -> NRC-VAD deviation -> error/emotion probes on IEMOCAP + MELD.
+Text-only emotion-recognition research pipeline on IEMOCAP + MELD:
+
+- **Phase 1** (`phase1_roberta.py`) — roberta-base fine-tune with shared MLP head,
+  produces test/val prediction CSVs + metrics for both datasets.
+- **Phase 2** (`phase2_vad.py`) — contextual affective surprisal: word-by-word
+  RoBERTa MLM masking -> NRC-VAD deviation -> error/emotion probes + late fusion.
 
 ## Layout
-- `phase2_vad.py` — full pipeline (lexicon -> MLM extraction -> stats -> probes -> fusion)
-- `lexicon/` — NRC-VAD-Lexicon v2.1 (unigrams preferred)
-- `artifacts/<iemocap|meld>/` — Phase 1 CSVs: preds_roberta.csv, preds_roberta_val.csv,
-  cross_model_analysis.csv
+- `phase1_roberta.py` — Phase 1 benchmark (roberta-base only)
+- `phase2_vad.py` — Phase 2 VAD-deviation pipeline
+- `lexicon/unigrams-NRC-VAD-Lexicon-v2.1.txt` — NRC-VAD v2.1 unigrams (44,728 terms)
 - `sample.txt` — connectivity test file
 
-## Run in Colab
+## Run in Colab (fresh instance, end-to-end)
 ```bash
 git clone --depth 1 https://github.com/sgimayank/VAD_16Dec.git /content/VAD_16Dec
-python /content/VAD_16Dec/phase2_vad.py
+python /content/VAD_16Dec/phase1_roberta.py   # ~1-2 h (downloads IEMOCAP tar + trains)
+python /content/VAD_16Dec/phase2_vad.py       # ~30-60 min (MLM sweep + probes + fusion)
 ```
 
-Outputs land in `/content/outputs/<ds>/vad_analysis/`.
+Phase 1 writes `/content/outputs/<ds>/{preds_roberta.csv, preds_roberta_val.csv,
+cross_model_analysis.csv, ...}` which Phase 2 auto-detects. To skip Phase 1 on a
+later run, the artifacts can also live in `artifacts/<ds>/` inside the repo.
+
+### IEMOCAP tar acquisition (automatic, in order)
+1. `/content/iemocap_text_audio.tar.gz` or `/content/iemocap_audio.tar.gz` if present
+2. Mounted Google Drive: `MyDrive/DatabaseSource/` or `MyDrive/PhD_Source/Database/`
+3. `gdown` public file IDs (3 fallbacks)
+4. Cloudflare R2 `ai-ml-files-1/iemocap_audio.tar.gz` — only if `R2_ACCESS_KEY` +
+   `R2_SECRET_KEY` env vars are set
+
+Only `Session*/dialog/**/*.txt` members are extracted (~transcripts); the 3.1 GB
+tar is still downloaded whole.
 
 NRC-VAD is non-commercial research/educational use only.
