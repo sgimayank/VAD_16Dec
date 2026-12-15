@@ -16,6 +16,7 @@ Fallback artifact dir: /content/outputs/<ds>/  (current-runtime layout)
 Outputs: /content/outputs/<ds>/vad_analysis/*   (or ./outputs/<ds>/vad_analysis locally)
 """
 import os, re, gc, sys, json, math, string, random, warnings, argparse, urllib.request, zipfile
+os.environ.setdefault('PYTORCH_CUDA_ALLOC_CONF', 'expandable_segments:True')
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -29,7 +30,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument('--repo', default='/content/VAD_16Dec')
 ap.add_argument('--out',  default='/content/outputs')
 ap.add_argument('--mlm',  default='roberta-base')
-ap.add_argument('--batch', type=int, default=128)
+ap.add_argument('--batch', type=int, default=64)
 ARGS = ap.parse_args()
 
 REPO = Path(ARGS.repo); OUT = Path(ARGS.out)
@@ -240,6 +241,14 @@ def build_variants(text, utt_id):
     return variants
 
 def run_mlm_batch(variants):
+    """Sub-batch MLM forwards — a 200-utt chunk can yield thousands of
+    variants; one giant forward OOMs a T4 (logits are [B,L,50265])."""
+    out = []
+    for i in range(0, len(variants), BATCH_MLM):
+        out += _run_mlm_subbatch(variants[i:i + BATCH_MLM])
+    return out
+
+def _run_mlm_subbatch(variants):
     if not variants:
         return []
     L = max(len(v['ids']) for v in variants)
@@ -254,8 +263,9 @@ def run_mlm_batch(variants):
     input_ids, attn = input_ids.to(DEVICE), attn.to(DEVICE)
     mpos_t = torch.tensor(mpos, device=DEVICE)
     with torch.no_grad(), torch.autocast('cuda', dtype=torch.float16, enabled=(DEVICE == 'cuda')):
-        logits = mlm(input_ids=input_ids, attention_mask=attn).logits.float()
-    gathered = logits[torch.arange(len(variants), device=DEVICE), mpos_t]
+        logits = mlm(input_ids=input_ids, attention_mask=attn).logits
+    # gather at mask positions BEFORE .float() — avoids materializing [B,L,V] fp32
+    gathered = logits[torch.arange(len(variants), device=DEVICE), mpos_t].float()
     probs = torch.softmax(gathered, dim=-1)
     p_act = probs[torch.arange(len(variants), device=DEVICE),
                   torch.tensor([v['actual_sub_id'] for v in variants], device=DEVICE)].cpu().numpy()
