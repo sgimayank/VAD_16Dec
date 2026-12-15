@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-phase2_vad.py - Phase 2: Contextual Affective Surprisal
+phase2_vad.py — Phase 2: Contextual Affective Surprisal
 (word-by-word RoBERTa MLM masking -> NRC-VAD deviation -> error/emotion probes)
 
 Colab :  !git clone --depth 1 https://github.com/sgimayank/VAD_16Dec.git /content/VAD_16Dec
@@ -150,7 +150,7 @@ def load_dataset(ds, classes):
     paths = {n: find_artifact(ds, n) for n in need}
     missing = [n for n, p in paths.items() if p is None]
     if missing:
-        print(f'[{ds}] MISSING artifacts: {missing} - looked in {REPO}/artifacts/{ds} and {OUT}/{ds}')
+        print(f'[{ds}] MISSING artifacts: {missing} — looked in {REPO}/artifacts/{ds} and {OUT}/{ds}')
         return None
     test_preds = pd.read_csv(paths['preds_roberta.csv'])
     val_preds  = pd.read_csv(paths['preds_roberta_val.csv'])
@@ -166,7 +166,7 @@ for ds, cls in DATASET_CFG.items():
     d = load_dataset(ds, cls)
     if d: DATASETS[ds] = d
 if not DATASETS:
-    raise SystemExit('no datasets loaded - check artifacts/')
+    raise SystemExit('no datasets loaded — check artifacts/')
 
 # ---------------- 3. MLM VAD-deviation engine ----------------
 import torch
@@ -383,7 +383,7 @@ def sweep_dataset(tag):
     # 4) top-5 confusion pairs
     err = pr[~pr.is_correct]
     top_pairs = err.groupby(['true_label', 'pred_label']).size().nlargest(5)
-    print(f'\n===== {tag}: VAD profile - confusion pairs vs same-class correct =====')
+    print(f'\n===== {tag}: VAD profile — confusion pairs vs same-class correct =====')
     comp_rows = []
     for (t, p_), n in top_pairs.items():
         e = df[(df.true_label == t) & (df.pred_roberta == p_)]
@@ -510,8 +510,8 @@ def run_probes(tag):
 
     allv = np.concatenate([seqs_tr[u] for u in keys_tr]) if keys_tr else np.zeros((1, len(SEQ_COLS)))
     mu, sd = np.nanmean(allv, 0), np.nanstd(allv, 0) + 1e-6
-    for u in seqs_tr: seqs_tr[u] = (seqs_tr[u] - mu) / sd
-    for u in seqs_te: seqs_te[u] = (seqs_te[u] - mu) / sd
+    for u in seqs_tr: seqs_tr[u] = np.nan_to_num((seqs_tr[u] - mu) / sd)
+    for u in seqs_te: seqs_te[u] = np.nan_to_num((seqs_te[u] - mu) / sd)
 
     def tensorize(seqs, keys, idxs):
         xs = [seqs[keys[i]] for i in idxs]
