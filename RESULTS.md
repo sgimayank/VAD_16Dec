@@ -647,6 +647,33 @@ context. Control anchors reproduce training-time test numbers exactly
 
 **All launched experiments are now COMPLETE.** Remaining GPU work is replication-only (by priority): (1) combo lc+cw 3-seed both datasets; (2) verbalizer 3-seed MELD; (3) Phase-9 probes on a second seed; (4) optional Qwen+mean-of-3-seeds ensemble posthoc (no GPU needed).
 
+## Audit note — Phase-8 label first-token map (verified 2026-12-16, local tokenizer)
+
+External-LLM audit flagged that Qwen label first-tokens are BPE
+fragments ('f','dis','sur','ang','exc','fr') rather than semantic
+words. Verified against Qwen2.5-7B-Instruct tokenizer locally:
+
+- NOT a correctness bug: training answers and inference candidates
+  use identical tokenization (bare label -> first token id), so the
+  classifier reads exactly what SFT trained it to emit.
+- Structural cause: chat template ends 'assistant
+' (newline, no
+  space) -> BPE cannot merge the leading-space form; fragments are
+  forced by prompt format, not a coding error.
+- Every label HAS a single-token semantic form with leading space
+  (' fear'->8679, ' disgust'->67062, ' sadness'->50878, ' surprise'->
+  12761, ' angry'->18514, ' excited'->12035, ' frustrated'->32530,
+  ' sad'->12421, ' anger'->19234, ' joy'->15888, ' neutral'->20628,
+  ' happy'->6247). Fix = answer=' '+label; zero-cost Phase-8c ablation
+  if ever wanted.
+- Plausible-but-unproven efficiency concern: fragment first-tokens
+  carry weaker pretrained emotion semantics, possibly hurting rare
+  classes. Counter-evidence: encoder collapses on same classes; 8b
+  fear recall got WORSE (6%) than 8a (32%) under class weighting —
+  points to optimization dynamics, not tokenization.
+- Disposition: document as future-work ablation arm; published
+  numbers stand (self-consistent train/inference tokenization).
+
 ## Operational incidents log (for KT — every failure encountered and its fix)
 
 1. **mkdir bug (fixed 1788fb5)**: per-dataset output subdirs
