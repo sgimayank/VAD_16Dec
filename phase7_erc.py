@@ -645,7 +645,7 @@ def build_optimizer(model, lr_enc, head_params):
         emb = getattr(enc, 'embeddings', None)
         if emb is None:
             # MLM wrapper (verbalizer): embeddings nested one level down,
-            # e.g. enc.roberta.embeddings — without this they land in the
+            # e.g. enc.roberta.embeddings â€” without this they land in the
             # catch-all group at full lr instead of the LLRD-decayed rate
             for sub in enc.children():
                 cand = getattr(sub, 'embeddings', None)
