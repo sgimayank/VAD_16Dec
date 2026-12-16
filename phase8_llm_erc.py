@@ -584,6 +584,7 @@ def predict_df(model, tok, prompt_ids_list, df, classes, first_ids):
 
 # ---------------- training ----------------
 def run_qlora(tag, tr, va, te, prompts, classes, first_ids, ctx_map, spk_mode):
+    (P8 / tag).mkdir(parents=True, exist_ok=True)   # preds/summary target
     random.seed(SEED); np.random.seed(SEED); torch.manual_seed(SEED)
     torch.cuda.manual_seed_all(SEED)
     tok = AutoTokenizer.from_pretrained(P8_MODEL)

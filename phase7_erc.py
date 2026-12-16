@@ -660,6 +660,7 @@ def build_optimizer(model, lr_enc, head_params):
 # ---------------- training ----------------
 def run_finetune(tag, head, model_name, tr, va, te, samples, classes, l2i,
                  verb_tok_lists=None):
+    (P7 / tag).mkdir(parents=True, exist_ok=True)   # ckpt/preds/summary target
     ncls = len(classes)
     random.seed(SEED); np.random.seed(SEED); torch.manual_seed(SEED)
     if DEVICE == 'cuda':
