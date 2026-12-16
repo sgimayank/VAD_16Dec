@@ -175,3 +175,37 @@ layer-mixing alone is weak; expectations tempered.
 
 Artifacts: `MyDrive/p4_artifacts/layer_analysis/` (other instance's
 Drive) — download into `win_victory/layer_analysis/` when convenient.
+
+## Phase 6 — Context ERC v2 on MELD (WLP + delta pooling + R-Drop + large + post-hoc)
+
+**Verdict: best MELD result yet (0.6589 wF1 / ~0.50 macroF1 ensemble),
+but the credit goes to roberta-large + R-Drop + ensembling — NOT to the
+WLP+delta architecture, which underperformed plain CE on base.**
+
+Setup: past_future ctx (k=4+2, max_len=384), speaker names, seed=42,
+fresh Drive-free Colab instance. MELD official splits (already
+dialogue-disjoint — no val fix needed). Test n=2610.
+
+| run | arch | test acc | wF1 | macroF1 | val wF1 | train_min |
+|---|---|---|---|---|---|---|
+| P1 baseline (ref) | — | 0.6391 | 0.6297 | 0.4526 | — | — |
+| P5-B (ref) | base ctx CE | 0.6490 | 0.6414 | 0.4675 | 0.6219 | — |
+| R1 | base cls+target CE | 0.6563 | 0.6524 | 0.4655 | 0.6257 | 8.7 |
+| R2 | base wlp_delta CE | 0.6490 | 0.6396 | 0.4564 | 0.6203 | 9.0 |
+| R3 | base wlp_delta +RDrop | 0.6571 | 0.6475 | 0.4675 | 0.6366 | 15.4 |
+| R4 | large wlp_delta +RDrop | 0.6628 | 0.6570 | **0.5015** | 0.6742 | 90.7 |
+| R1+R4 ens@0.5 | prob avg | 0.6655 | 0.6587 | 0.4943 | — | — |
+| ens + adj_wf1 | T=1.0 tau=0.1 | 0.6632 | **0.6589** | 0.4990 | — | — |
+
+Findings:
+- **roberta-large = biggest single lever**: R4 vs R1 → +0.005 wF1,
+  **+0.036 macroF1** (rare classes benefit most).
+- **WLP+delta on base HURT** (−0.013 vs R1) — consistent with Phase-4
+  layer-mix null; delta pooling did not compensate at base scale.
+  R-Drop recovered +0.008 over R2 → consistency regularization helps.
+- Best single = R4; best overall = R1+R4 ensemble + light logit adjust.
+- Post-hoc (T, tau) tuning: negligible (+0.0002 wF1).
+- Caveats: single seed; MELD only; R4 took ~90 min on T4.
+
+Artifacts: `win_victory/phase6/meld/` (preds CSVs + summary) — synced
+from the fresh instance; checkpoints remain on its Drive (`p6_artifacts`).

@@ -12,10 +12,17 @@ archived locally under `win_victory/`.
 **Headline: Phase 5 — speaker-aware dialogue context + target-span
 pooling** lifts test wF1 from the Phase-1 single-utterance baseline:
 
-| Dataset | Phase-1 baseline | Phase-5 best (Run B `past_future`) | Δ wF1 |
-|---|---|---|---|
-| IEMOCAP | 0.5515 | **0.6666** | **+0.115** |
-| MELD | 0.6297 | **0.6414** | **+0.012** |
+| Dataset | Phase-1 baseline | Phase-5 best (Run B `past_future`) | Phase-6 best (MELD only) | Δ wF1 |
+|---|---|---|---|---|
+| IEMOCAP | 0.5515 | **0.6666** | — (pending tar/session-split fix) | +0.115 |
+| MELD | 0.6297 | 0.6414 | **0.6589** (R1+R4 ensemble) | **+0.029** |
+
+Phase-6 MELD detail: roberta-large + R-Drop + WLP/delta arch = best
+single (0.6570 wF1, 0.5015 macroF1); R1(base)+R4 prob ensemble +
+logit-adjust = 0.6589 wF1 / ~0.50 macroF1. The proposed WLP+delta
+architecture *underperformed* plain CE on base — consistent with the
+Phase-4 layer-mix null; the gains come from scale + consistency +
+ensembling.
 
 Full Phase-5 ladder (test wF1): IEMOCAP A=0.650 → B=0.667 → C(EACL)=0.649
 → D(CRF)=0.655; MELD A=0.636 → B=0.641 → C=0.635 → D=0.635.
@@ -29,8 +36,14 @@ Single seed; full tables in `RESULTS.md`.
 Phase 4 layer-wise analysis **complete — null result**: frozen probes
 favored mid layers, but fine-tuning shows no consistent depth advantage
 (final_layer wins on large + MELD; WLP weights ≈ uniform). See
-`RESULTS.md`. Phase 6 (WLP + speaker-delta pooling + R-Drop) running on
-MELD in a fresh Colab instance — Drive-independent.
+`RESULTS.md`.
+
+### Phase 6 — Context ERC v2 + scaling (MELD complete)
+`phase6_context_erc.py` — adds multi-layer WLP token mixing,
+relative-speaker delta pooling `[h_t, h_t−h_self, h_t−h_other]`, R-Drop
+consistency loss, roberta-large scaling, and post-hoc ensemble +
+temperature/logit-prior adjustment. Drive-free (fresh instance safe).
+IEMOCAP path pending transcript tar + session-disjoint val fix.
 
 ---
 
