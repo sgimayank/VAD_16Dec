@@ -57,7 +57,8 @@ EPOCHS = 5
 PATIENCE = 2
 LR_ENC, LR_HEAD, WD = 2e-5, 1e-4, 0.01
 WARMUP_FRAC = 0.10
-LAMBDAS = [0.0, 0.1, 0.3, 1.0]
+LAMBDAS = [float(x) for x in os.environ.get('P3_LAMBDAS', '0.0,0.1,0.3,1.0').split(',')]
+P3_DATASETS = [d.strip() for d in os.environ.get('P3_DATASETS', 'iemocap,meld').split(',') if d.strip()]
 
 IEM_CLASSES = ['happy', 'sad', 'neutral', 'angry', 'excited', 'frustrated']
 MELD_CLASSES = ['anger', 'disgust', 'fear', 'joy', 'neutral', 'sadness', 'surprise']
@@ -467,8 +468,9 @@ print('PHASE 3 — Multi-Task VAD Injection (lexicon-mean targets)', flush=True)
 print('=' * 70, flush=True)
 
 results = []
-for tag, loader, classes in [('iemocap', load_iemocap, IEM_CLASSES),
-                             ('meld', load_meld, MELD_CLASSES)]:
+_ALL = [('iemocap', load_iemocap, IEM_CLASSES),
+        ('meld', load_meld, MELD_CLASSES)]
+for tag, loader, classes in [t for t in _ALL if t[0] in P3_DATASETS]:
     tr, va, te = loader()
     tr = add_vad_targets(tr); va = add_vad_targets(va); te = add_vad_targets(te)
     for split_name, d in [('train', tr), ('val', va), ('test', te)]:
