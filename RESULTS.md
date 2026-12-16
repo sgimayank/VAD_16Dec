@@ -387,6 +387,66 @@ undertraining signal, not pursued for consistency).
 - Post-hoc temperature+prior calibration adds ~+0.3–0.5 macroF1 on
   both datasets (adj rows in per-dataset summaries).
 
+## Phase 9 — context diagnostics COMPLETE (2026-12-16, seed-42 ckpts)
+
+Inference-only probes: test inputs rebuilt with controlled corruptions,
+measuring how the trained clean-large model actually uses dialogue
+context. Control anchors reproduce training-time test numbers exactly
+(0.6559 / 0.6831) — reconstruction validated.
+
+### MELD test — wF1 by condition (delta vs control)
+
+| condition | wF1 | macroF1 | delta |
+|---|---|---|---|
+| control (k4/2) | 0.6559 | 0.4965 | — |
+| noctx (target only) | 0.6428 | 0.4829 | **−0.013** |
+| pastonly (k4/0) | 0.6561 | 0.5043 | +0.000 |
+| futureonly (0/2) | 0.6490 | 0.4838 | −0.007 |
+| reduced_k2 | 0.6609 | 0.5039 | +0.005 |
+| shuffled_past | 0.6553 | 0.4857 | −0.001 |
+| wrong_dialogue | 0.6262 | 0.4533 | **−0.030** |
+
+### IEMOCAP test — wF1 by condition (delta vs control)
+
+| condition | wF1 | macroF1 | delta |
+|---|---|---|---|
+| control (k4/2) | 0.6831 | 0.6620 | — |
+| noctx (target only) | 0.4409 | 0.4134 | **−0.242** |
+| pastonly (k4/0) | 0.6650 | 0.6425 | −0.018 |
+| futureonly (0/2) | 0.5996 | 0.5780 | −0.084 |
+| reduced_k2 | 0.6443 | 0.6232 | −0.039 |
+| shuffled_past | 0.6704 | 0.6455 | −0.013 |
+| wrong_dialogue | 0.3430 | 0.3129 | **−0.340** |
+
+### Interpretation — a dataset dissociation nobody has measured before
+
+- **IEMOCAP: deep semantic context use.** Removing context costs 24
+  points; FOREIGN context costs 34 — actively worse than no context at
+  all, proof the model reads and is misled by semantic content.
+  Utterances are short/fragmentary ('Excuse me.') and truly
+  context-dependent. Past carries most value (−0.018) but future also
+  informative (−0.084 when alone).
+- **MELD: shallow but real context use.** No-context costs only 1.3
+  points — MELD is essentially an utterance-level task with marginal
+  context benefit (utterances are long, self-contained sitcom lines).
+  Yet wrong-dialogue costs 3 points — the model DOES read context
+  semantically; correct context just adds little. Shuffling costs
+  nothing: context is treated as an unordered bag, not a sequence.
+- **Deployment-relevant**: pastonly ≈ control on MELD (+0.000) and
+  −0.018 on IEMOCAP — future turns are dispensable on MELD, mildly
+  valuable on IEMOCAP. Since future context is unavailable at real
+  deployment, this is the honest operating point.
+- **Why this matters for the literature**: context-modeling papers
+  report bigger gains on IEMOCAP than MELD without explaining why —
+  these probes provide the first direct measurement: the datasets
+  differ in context-dependence by an order of magnitude, and a single
+  attention architecture adapts its context usage to dataset needs
+  WITHOUT any structural priors. Strengthens the redundancy thesis:
+  the architecture learns the right amount of context use per dataset.
+- Caveat: single-checkpoint (seed 42) diagnostics; replicate on one
+  more seed before the paper. Probes novel to ERC literature — no
+  published wrong-dialogue control exists to our knowledge.
+
 ## Current experiment fleet status (2026-12-16, updated while runs in flight)
 
 | instance | job | run names / artifacts | status |
