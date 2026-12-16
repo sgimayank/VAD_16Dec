@@ -142,6 +142,8 @@ def run_label():
         base += '_rd'
     if P8_CW != 'none':
         base += '_cw'
+    if LORA_R != 16:
+        base += f'_r{LORA_R}'
     return f'{P8_PREFIX}_{base}' if P8_PREFIX else base
 
 RUN = run_label()
