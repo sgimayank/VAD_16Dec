@@ -734,6 +734,7 @@ def run_finetune(tag, head, model_name, tr, va, te, samples, classes, l2i,
 
     yva = va.true_label.map(l2i).values
     best_wf1, best_state, bad = -1.0, None, 0
+    best_ep, val_curve = 0, []
     t0 = time.time()
     if DEVICE == 'cuda':
         torch.cuda.reset_peak_memory_stats()
@@ -775,8 +776,9 @@ def run_finetune(tag, head, model_name, tr, va, te, samples, classes, l2i,
         vw = f1_score(yva, pv.pred_idx.values, average='weighted')
         print(f'  [{tag}/{head}] ep{ep}/{FT_EPOCHS} loss={tot/max(nb,1):.4f} '
               f'val_wF1={vw:.4f} ({(time.time()-t0)/60:.1f}min)', flush=True)
+        val_curve.append(round(float(vw), 4))
         if vw > best_wf1:
-            best_wf1, bad = vw, 0
+            best_wf1, best_ep, bad = vw, ep, 0
             best_state = {k: v.detach().cpu().clone()
                           for k, v in model.state_dict().items()}
         else:
@@ -807,6 +809,15 @@ def run_finetune(tag, head, model_name, tr, va, te, samples, classes, l2i,
     for split_name, pv in [('val', pv_val), ('test', pv_te)]:
         f = P7 / tag / f'preds_{run_name}_{split_name}.csv'
         pv.to_csv(f, index=False); persist(f)
+    meta = dict(run=run_name, dataset=tag, head=head, model=model_name,
+                seed=P7_SEED, layer_concat=bool(P7_LAYER_CONCAT), cw=P7_CW,
+                bs=bs, accum=accum, grad_ckpt=bool(use_ckpt),
+                epochs_ran=len(val_curve), best_epoch=best_ep,
+                val_curve=val_curve, test_metrics=met,
+                gpu=(torch.cuda.get_device_name(0) if DEVICE == 'cuda' else 'cpu'),
+                finished_utc=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()))
+    mf = P7 / tag / f'meta_{run_name}.json'
+    json.dump(meta, open(mf, 'w'), indent=1); persist(mf)
     log(f'  [{tag}/{run_name}] TEST acc={met["acc"]:.4f} wF1={met["wf1"]:.4f} '
         f'macroF1={met["macroF1"]:.4f} | val_wF1={best_wf1:.4f} '
         f'({train_sec/60:.1f}min peak={peak_gb:.1f}GB)', flush=True)
