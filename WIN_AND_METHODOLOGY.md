@@ -119,13 +119,22 @@ IEMOCAP uses **session-disjoint** Train=S1–3 / Val=S4 / Test=S5 with
 `[SELF]`/`[OTHER]` tags (fixes Phase-5 val leakage). `P7_SEED` enables
 parallel multi-seed runs (non-42 seeds get `_s<N>` filename suffixes).
 
-### Phase 8 — 7B causal LLM ERC (in flight, A100)
+### Phase 8 — 7B causal LLM ERC (baseline complete, 8b in flight, A100)
 `phase8_llm_erc.py` — Qwen2.5-7B-Instruct with QLoRA-NF4 or BF16-LoRA
 (`USE_4BIT`). Classification-by-verbalizer: single forward pass, first-
 token logits over distinct label-token ids — no generation. Completion-
 only causal-LM loss. Context parity k=4/k=2; neutral prompts. MELD
 speaker-anonymization contamination control (named vs Speaker_N test
 inference). Temperature-scaled cross-arch ensemble with Phase-7 preds.
+Baseline results in RESULTS.md (MELD 0.6650 / IEMOCAP 0.6912).
+
+**Phase 8b (in flight)**: `P8_RDROP=1` symmetric-KL consistency loss on
+answer-token distributions (two forwards; logits tensor freed after
+answer-position selection so memory stays flat) + `P8_CW=invsqrt`
+per-example class-weighted CE expanded to answer positions,
+weighted-mean normalized + `P8_LORA_R=64` capacity + `P8_EPOCHS=6`.
+Run naming is variant-aware (`qwen25_7b_rd_cw_r64`); `empty_cache`
+before each validation kills cross-epoch allocator fragmentation.
 
 ---
 
@@ -136,7 +145,16 @@ Colab T4 → clone repo → mount Drive → python phase<N>_<name>.py
 ```
 
 Per-script env knobs: `P5_DATASETS`, `P5_RUNS`, `P5_DEBERTA`,
-`P4_MODELS`, `P4_MODE`, `P7_HEAD`/`P7_SEED`/`P7_DATASETS`,
-`P8_DATASETS`/`USE_4BIT`/`P8_IEMO_LINK`. Artifacts → `/content/outputs/...`
-with live mirror to `MyDrive/p<N>_artifacts/`; crash → new instance,
-mount Drive, re-run — skip-if-done resumes.
+`P4_MODELS`, `P4_MODE`;
+`P7_HEAD`/`P7_SEED`/`P7_DATASETS`/`P7_LAYER_CONCAT`/`P7_CW`/
+`P7_PREFIX`/`P7_CKPT`/`P7_IEMO_URL`/`P7_IEMO_LINK`;
+`P8_DATASETS`/`USE_4BIT`/`P8_RDROP`/`P8_RDROP_ALPHA`/`P8_CW`/
+`P8_LORA_R`/`P8_LORA_ALPHA`/`P8_EPOCHS`/`P8_BS`/`P8_ACCUM`/`P8_PREFIX`.
+Artifacts → `/content/outputs/...` with live mirror to
+`MyDrive/p<N>_artifacts/`; crash → new instance, mount Drive, re-run —
+skip-if-done resumes.
+
+**Launch ritual (hard-won, see incidents log in RESULTS.md)**: pin the
+full commit hash in the wget URL (raw.githubusercontent CDN caches
+`main` for minutes); pre-flight `python -m py_compile` the downloaded
+file in the instance + grep for a fix-specific string; then run.

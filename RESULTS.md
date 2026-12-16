@@ -332,6 +332,87 @@ signal); claim must stay scoped to text-only ERC.
 (b) contamination-controlled evaluation (speaker anonymization — rare in
 ERC), (c) the simple recipe reaching LLM-class numbers, (d) cheap
 inference-only diagnostics (context-sensitivity, speaker-ablation) as
-measurements rather than assertions. Optional future arm: Phase 8b =
-Qwen + R-Drop + class-balanced loss (our regularizers transplanted to
-the LLM — currently NOT implemented).
+measurements rather than assertions. Phase 8b = Qwen + R-Drop + invsqrt
+class-balanced CE + LoRA-r64 + 6 epochs (IMPLEMENTED in ec8714f/3d6f4de,
+IN FLIGHT on A100 as `qwen25_7b_rd_cw_r64` — see fleet status below).
+
+## Current experiment fleet status (2026-12-16, updated while runs in flight)
+
+| instance | job | run names / artifacts | status |
+|---|---|---|---|
+| L4 #1 | clean-large 3-seed campaign | `final_three_seed_run_clean_large[_s100/_s2024]` | RUNNING — seed42 MELD val peaked 0.6916@ep4, dipped 0.6864@ep5 (cf. crashed pre-fix run: monotone climb to 0.6977@ep6; difference = bs8-vs-bs4 noise order, both healthy) |
+| A100 | Phase-8b max arm | `qwen25_7b_rd_cw_r64` | RUNNING — R-Drop+invsqrt+LoRA-r64+6ep; loss trajectory healthy at 15min in |
+| L4/T4 #2 | variant arms 7c/7d/combo | `clean_large_lc` / `clean_large_cw` / `clean_large_lc_cw` | RUNNING/queued |
+| same | verbalizer head (relaunch after audit fixes) | `verbalizer_large` | QUEUED — never completed once; see incident log |
+
+## Operational incidents log (for KT — every failure encountered and its fix)
+
+1. **mkdir bug (fixed 1788fb5)**: per-dataset output subdirs
+   (`phase7/meld`, `phase7/iemocap`) never created → `torch.save` crashed
+   AFTER 90 min of training; nothing persisted. Lesson: create save-path
+   dirs at run start, not at save time. Live-instance rescue: manual
+   New Folder in Colab Files panel works mid-run (files panel is
+   independent of cell execution).
+2. **GitHub raw CDN staleness**: `raw.githubusercontent.com/main/...`
+   serves cached copies for minutes after a push; query-param cache
+   busters unreliable (some nodes strip them). Mitigation: pin the full
+   commit hash in the wget URL — immutable, never cached, audit-grade
+   provenance. Pre-flight in instance: `python -m py_compile` the
+   downloaded file + grep for a feature string unique to the fix.
+3. **meta-json NameError (fixed 1e1cad8)**: referenced nonexistent
+   globals `P7_SEED`/`P7_LAYER_CONCAT` (actual: `SEED`/`P7_LC`) — would
+   have crashed AT THE SAVE STEP after full training. Caught pre-launch
+   by an AST scan for undefined globals. Lesson: after any edit touching
+   save paths, grep-verify every referenced global exists.
+4. **cp1252 encoding corruption (fixed 099c2d8)**: Windows Python
+   `open(...,'w')` defaults to locale encoding (cp1252) — an em dash in
+   an inserted comment became raw byte 0x97, invalid UTF-8 → SyntaxError
+   in the downloaded file. Local py_compile passed (!) because the byte
+   was valid in the local read path. Lesson: compile-check THE
+   DOWNLOADED FILE in the target instance; byte-scan repo files after
+   Windows-side scripted edits.
+5. **cw_vec device mismatch (fixed ef8e49c)**: class-weight tensor
+   created on CPU, indexed by CUDA tensor — crashed 15s into launch
+   (fast-fail, no cost). Lesson: device-placement bugs hide from CPU-only
+   simulations; check .to(DEVICE) chains explicitly.
+6. **Hardcoded run-name silent-skip trap (fixed ec8714f)**: phase8 run
+   name was literally 'qwen25_7b' — a second run would have found
+   artifacts existing and SILENTLY SKIPPED all training. Now
+   variant-aware run names + optional P8_PREFIX/P7_PREFIX namespaces.
+7. **Allocator fragmentation (mitigated ec8714f)**: non-fatal
+   `expandable_segments` OOM-mapping warnings growing across epochs —
+   NOT a leak (audited: loss.item(), no_grad eval, .cpu() transfers all
+   correct); fragmentation from variable-length batches surfacing at
+   epoch-end validation. Mitigation: torch.cuda.empty_cache() before
+   each validation.
+8. **LLRD embeddings lookup bug (fixed 09b6b1c)**: verbalizer's
+   AutoModelForMaskedLM nests embeddings at enc.roberta.embeddings —
+   direct getattr missed them, training embeddings at full lr instead of
+   layer-decayed rate (3.4x hot). Caught in pre-launch audit. Lesson:
+   the verbalizer path had NEVER completed a run — unexercised paths
+   deserve line-by-line audit before first launch, exactly the audit
+   that caught incidents 3/8.
+
+## Infrastructure knowledge (for KT)
+
+- **Memory-aware phase7 config**: auto-detects VRAM — >=20GB (L4/A100):
+  bs8 x accum4, no grad checkpointing (~5 min/epoch MELD); T4: bs4 x
+  accum8 + checkpointing (~14 min/epoch). Effective batch 32 BOTH ways —
+  cross-hardware results comparable. P7_CKPT=1 forces conservative mode.
+  Measured: 14min -> 4.9min/epoch on L4.
+- **Artifact system**: deterministic run names (seed/variant/prefix
+  suffixes), artifacts written atomically at completion (ckpt+preds+
+  meta json together — partial writes impossible by construction);
+  mirror to Drive after each write; restore-from-mirror at startup;
+  skip-if-artifacts-exist. meta_*.json carries provenance: seed, flags,
+  val curve, best epoch, GPU, UTC finish.
+- **IEMOCAP tar resolution order**: local candidates -> Drive
+  auto-detect (incl. PhD_Source/Database/iemocap_text_audio.tar.gz) ->
+  P7_IEMO_URL/P8_IEMO_URL plain-GET (R2 public URL works, fast, no
+  gdown throttle) -> P7_IEMO_LINK gdown fallback chain. Download once
+  per instance, reused across sequential arms.
+- **Multi-account consolidation**: share p7/p8_artifacts folder
+  main->second account with edit access + 'Add shortcut to MyDrive' —
+  mirror path resolves cross-account, artifacts consolidate.
+- **Colab drive mirror is write-behind-safe**: mirror writes are small
+  and end-of-run only; training never blocks on Drive I/O.
