@@ -10,20 +10,25 @@ archived locally under `win_victory/`.
 ## The Win
 
 **Headline: Phase 5 — speaker-aware dialogue context + target-span
-pooling + emotion-anchored contrastive loss (EACL).**
+pooling** lifts test wF1 from the Phase-1 single-utterance baseline:
 
-| Dataset | Phase-1 baseline (test wF1) | Phase-5 best run | Test wF1 | Δ wF1 |
-|---|---|---|---|---|
-| IEMOCAP | 0.5515 | Run C `past_future`+EACL | _pending_ | _pending_ |
-| MELD | 0.6297 | _pending_ | _pending_ | _pending_ |
+| Dataset | Phase-1 baseline | Phase-5 best (Run B `past_future`) | Δ wF1 |
+|---|---|---|---|
+| IEMOCAP | 0.5515 | **0.6666** | **+0.115** |
+| MELD | 0.6297 | **0.6414** | **+0.012** |
 
-**Status:** Phase 5 IEMOCAP complete — val wF1 ladder A(past_only)=0.682 →
-B(past_future)=0.716 → C(+EACL)=0.726; dialogue BiGRU-CRF = **null result**
-(transition matrix ≈ uniform, inertia 0.169 ≈ random). MELD Phase 5
-running. Phase 4 layer-wise analysis resumed after a transformers-v5
-compatibility fix.
+Full Phase-5 ladder (test wF1): IEMOCAP A=0.650 → B=0.667 → C(EACL)=0.649
+→ D(CRF)=0.655; MELD A=0.636 → B=0.641 → C=0.635 → D=0.635.
 
-Full numbers: `RESULTS.md` + per-run CSVs under `win_victory/`.
+**Honest caveats:** EACL gave the best *val* wF1 on IEMOCAP (0.726) but
+worse *test* — it overfits the same-session val split. The dialogue CRF
+is a clean null (transition matrix ≈ uniform, inertia ≈ random on both
+datasets). The gain comes from context + target-span pooling alone.
+Single seed; full tables in `RESULTS.md`.
+
+Phase 4 layer-wise analysis still running (resumed after a
+transformers-v5 fix); early Part-1 probes suggest mid/upper layers beat
+the final layer — see `RESULTS.md` when complete.
 
 ---
 

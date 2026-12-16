@@ -81,6 +81,64 @@ as the more interesting signal.
 `<ds>/phase3_preds_lam{λ}.csv` (pre-fix run saved only test-best λ;
 post-fix code saves all λ).
 
+## Phase 5 — Context ERC: speaker-aware context + target-span pooling + EACL + dialogue CRF
+
+**Verdict: REAL WIN — dialogue context is the improvement. EACL helps val
+but does not transfer to test. Dialogue CRF is a null result on both
+datasets.**
+
+Setup: roberta-base, `max_length=384`, speaker-tagged turns, target-span
+mean-pool ⊕ CLS → MLP(256). Context built from full dialogue pool (no
+label leakage). IEMOCAP test=S5 (n=1622), MELD test n=2610. Single seed.
+
+### IEMOCAP (6-class)
+
+| run | val wF1 | test acc | test wF1 | test macroF1 | Δ wF1 vs P1 |
+|---|---|---|---|---|---|
+| P1 baseline | — | 0.5549 | 0.5515 | 0.5371 | — |
+| A past_only | 0.6816 | 0.6541 | 0.6498 | 0.6269 | **+0.098** |
+| B past_future | 0.7155 | 0.6689 | **0.6666** | **0.6510** | **+0.115** |
+| C +EACL | **0.7262** | 0.6517 | 0.6489 | 0.6282 | +0.097 |
+| D +BiGRU-CRF | 0.7202 | 0.6578 | 0.6551 | 0.6336 | +0.104 |
+
+Top confusion pairs (test counts): happy→excited 42→48(B)/47(C)/47(D)
+(context did NOT fix this pair — slightly worse than baseline);
+frustrated→angry 54→49/47/44 (improves down the ladder);
+angry→frustrated 38→34/40/41.
+
+### MELD (7-class)
+
+| run | val wF1 | test acc | test wF1 | test macroF1 | Δ wF1 vs P1 |
+|---|---|---|---|---|---|
+| P1 baseline | — | 0.6391 | 0.6297 | 0.4526 | — |
+| A past_only | 0.6155 | 0.6467 | 0.6358 | 0.4572 | +0.006 |
+| B past_future | **0.6219** | **0.6490** | **0.6414** | **0.4675** | **+0.012** |
+| C +EACL | 0.6197 | 0.6425 | 0.6350 | 0.4650 | +0.005 |
+| D +BiGRU-CRF | 0.6156 | 0.6418 | 0.6354 | 0.4579 | +0.006 |
+
+MELD confusion pairs: joy→neutral 88→92/90/83; sadness→neutral
+79→72/73/62 (CRF best); anger→neutral 78→68/75/65; fear recall
+0.20→0.14/0.20/0.14; disgust recall 0.147→0.235(B)/0.206/0.191.
+
+### Interpretation
+
+- **Context + target-span pooling is the win**: +0.115 wF1 IEMOCAP,
+  +0.012 MELD (MELD baseline already strong; gains concentrated in
+  macroF1 +0.015 and several→neutral error reduction).
+- **EACL (Run C)**: best val wF1 on IEMOCAP (0.7262) but worst-ish test —
+  val is same-session random split, test is unseen S5 → the contrastive
+  objective overfits session-specific structure. Not a reliable gain.
+- **CRF (Run D)**: transition matrices ≈ uniform on BOTH datasets
+  (inertia 0.163 vs random 0.167 IEMOCAP; 0.142 vs 0.143 MELD). BiGRU
+  passes emissions through; emotion-transition structure adds nothing
+  once contextual embeddings exist. Genuine null result.
+- Caveat: single seed; IEMOCAP val→test gap (~0.06–0.08) means val-best
+  ≠ test-best. B_past_future is the honest headline model.
+
+### Phase-5 artifacts
+`outputs/win_victory/phase5/<ds>/{ckpt_*,preds_*,crf_*}` +
+`phase5_summary.csv`; token caches in `p5_cache/`.
+
 ## Phase 4 — Layer-Wise Depth Analysis (IN PROGRESS)
 
 Frozen every-3-layer probes (LR+MLP) on roberta-base/large + fine-tuning
