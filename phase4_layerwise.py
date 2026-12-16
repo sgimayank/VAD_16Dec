@@ -611,12 +611,23 @@ def train_finetune(tr, va, te, classes, tag, model_key, variant, k_best):
                 pass
             print(f'  [{tag}/{model_key}/{variant}] truncated to {k} layers', flush=True)
     if spec['llrd'] and DEVICE == 'cuda':
-        try:
-            model.gradient_checkpointing_enable(
-                gradient_checkpointing_kwargs={'use_reentrant': False})
-        except TypeError:
-            model.gradient_checkpointing_enable()
-        print(f'  [{tag}/{model_key}/{variant}] grad checkpointing ON', flush=True)
+        enc = model.encoder
+        gc_meth = None
+        for name in ('gradient_checkpointing_enable', 'set_gradient_checkpointing'):
+            gc_meth = getattr(enc, name, None)
+            if gc_meth is not None:
+                break
+        if gc_meth is not None:
+            try:
+                gc_meth(gradient_checkpointing_kwargs={'use_reentrant': False})
+            except TypeError:
+                try:
+                    gc_meth()
+                except TypeError:
+                    gc_meth(True)
+            print(f'  [{tag}/{model_key}/{variant}] grad checkpointing ON', flush=True)
+        else:
+            print(f'  [{tag}/{model_key}/{variant}] WARNING: no grad-checkpointing API on encoder', flush=True)
 
     opt = build_optimizer(model, spec['lr_enc'], spec['llrd'])
     loader = make_ft_loader(tr, tok, l2i, spec['ft_bs'])
