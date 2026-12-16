@@ -128,6 +128,21 @@ EVAL_BS = int(os.environ.get('P8_EVAL_BS', '32'))
 LR = float(os.environ.get('P8_LR', '1.5e-4'))
 MAXLEN = int(os.environ.get('P8_MAXLEN', '1024'))
 WARMUP_FRAC = 0.08
+P8_RDROP = os.environ.get('P8_RDROP', '0') in ('1', 'true', 'True')   # arm 8b: R-Drop on answer tokens
+P8_RDROP_ALPHA = float(os.environ.get('P8_RDROP_ALPHA', '1.0'))
+P8_CW = os.environ.get('P8_CW', 'none')      # arm 8b: none|invsqrt|invfreq class-weighted CE
+P8_PREFIX = os.environ.get('P8_PREFIX', '').strip('_')
+assert P8_CW in ('none', 'invsqrt', 'invfreq')
+
+def run_label():
+    base = 'qwen25_7b'
+    if P8_RDROP:
+        base += '_rd'
+    if P8_CW != 'none':
+        base += '_cw'
+    return f'{P8_PREFIX}_{base}' if P8_PREFIX else base
+
+RUN = run_label()
 PAST_K = int(os.environ.get('P8_PAST_K', '4'))   # exact parity with phase 6/7 encoders
 FUT_K = int(os.environ.get('P8_FUT_K', '2'))
 TURN_WORD_CAP = 60
@@ -485,11 +500,37 @@ def collate_sft(batch, pad_id):
     ids = torch.full((B, L), pad_id, dtype=torch.long)
     lab = torch.full((B, L), -100, dtype=torch.long)
     msk = torch.zeros((B, L), dtype=torch.long)
-    for i, (x, y) in enumerate(batch):
+    cls = torch.zeros(B, dtype=torch.long)
+    for i, (x, y, c) in enumerate(batch):
         ids[i, :len(x)] = torch.tensor(x)
         lab[i, :len(y)] = torch.tensor(y)
         msk[i, :len(x)] = 1
-    return ids, msk, lab
+        cls[i] = c
+    return ids, msk, lab, cls
+
+def answer_logits(model, ids, msk, lab):
+    """forward, then select ONLY answer-token positions (N rows) in fp32.
+    Boolean-mask indexing copies just those rows and its backward needs only
+    indices, so the huge (B,L,V) logits tensor is freed immediately — this is
+    what keeps R-Drop's double forward within memory budget."""
+    out = model(input_ids=ids, attention_mask=msk)
+    st = lab[:, 1:]
+    m = st != -100
+    sel = out.logits[:, :-1][m].float()
+    y = st[m]
+    del out
+    return sel, y, m
+
+def weighted_answer_ce(sel, y, m, cls_b, cw_vec):
+    """CE over answer positions; when cw_vec is set, per-example class weights
+    are expanded to positions in row-major order (matching boolean indexing)
+    and normalized as a weighted mean so the loss scale matches unweighted."""
+    ce = F.cross_entropy(sel, y, reduction='none')
+    if cw_vec is None:
+        return ce.mean()
+    cnt = m.sum(1)
+    wexp = torch.repeat_interleave(cw_vec[cls_b].to(sel.device), cnt)
+    return (ce * wexp).sum() / wexp.sum().clamp(min=1e-6)
 
 def collate_prompt(batch, pad_id):
     # LEFT padding: every row's real final token lands at position L-1.
@@ -596,7 +637,17 @@ def run_qlora(tag, tr, va, te, prompts, classes, first_ids, ctx_map, spk_mode):
     ytr = tr.true_label.values
     train_items = []
     for i, up in enumerate(prompts['train']):
-        train_items.append(encode_example(tok, up, sys_msg, ytr[i]))
+        xi, yi = encode_example(tok, up, sys_msg, ytr[i])
+        train_items.append((xi, yi, int(classes.index(ytr[i]))))
+
+    cw_vec = None
+    if P8_CW != 'none':
+        cnt = np.array([np.sum(ytr == c) for c in classes], dtype=np.float64)
+        w = 1.0 / np.sqrt(cnt) if P8_CW == 'invsqrt' else 1.0 / cnt
+        w = w / w.mean()
+        cw_vec = torch.tensor(w, dtype=torch.float32)
+        log(f'  [{tag}] class weights ({P8_CW}): ' +
+            ', '.join(f'{c}={wi:.2f}' for c, wi in zip(classes, w)))
     enc_cache = {}
     for sn in ['val', 'test']:
         enc_cache[sn] = [encode_example(tok, up, sys_msg) for up in prompts[sn]]
@@ -630,10 +681,24 @@ def run_qlora(tag, tr, va, te, prompts, classes, first_ids, ctx_map, spk_mode):
     for ep in range(1, EPOCHS + 1):
         model.train(); tot, nb = 0.0, 0
         opt.zero_grad(set_to_none=True)
-        for step, (ids, msk, lab) in enumerate(loader):
+        for step, (ids, msk, lab, cls_b) in enumerate(loader):
             ids, msk, lab = ids.to(DEVICE), msk.to(DEVICE), lab.to(DEVICE)
-            out = model(input_ids=ids, attention_mask=msk, labels=lab)
-            loss = out.loss / ACCUM
+            cls_b = cls_b.to(DEVICE)
+            if P8_RDROP or cw_vec is not None:
+                lg1, y1, m1 = answer_logits(model, ids, msk, lab)
+                ce1 = weighted_answer_ce(lg1, y1, m1, cls_b, cw_vec)
+                if P8_RDROP:
+                    lg2, _, m2 = answer_logits(model, ids, msk, lab)
+                    ce2 = weighted_answer_ce(lg2, y1, m2, cls_b, cw_vec)
+                    p1 = F.softmax(lg1, -1); p2 = F.softmax(lg2, -1)
+                    kl = 0.5 * (F.kl_div(p1.log(), p2, reduction='batchmean') +
+                                F.kl_div(p2.log(), p1, reduction='batchmean'))
+                    loss = 0.5 * (ce1 + ce2) + P8_RDROP_ALPHA * kl
+                else:
+                    loss = ce1
+            else:
+                loss = model(input_ids=ids, attention_mask=msk, labels=lab).loss
+            loss = loss / ACCUM
             loss.backward()
             if (step + 1) % ACCUM == 0 or (step + 1) == len(loader):
                 nn.utils.clip_grad_norm_(trainable, 1.0)
@@ -644,6 +709,7 @@ def run_qlora(tag, tr, va, te, prompts, classes, first_ids, ctx_map, spk_mode):
                 print(f'    [{tag}] ep{ep} step {step}/{len(loader)} '
                       f'loss={tot/max(nb,1):.4f} lr={sched.get_last_lr()[0]:.2e}',
                       flush=True)
+        torch.cuda.empty_cache()   # defrag before large-batch validation inference
         pv = predict_df(model, tok, enc_cache['val'], va, classes, first_ids)
         vw = f1_score(yva, pv.pred_idx.values, average='weighted')
         print(f'  [{tag}] ep{ep}/{EPOCHS} loss={tot/max(nb,1):.4f} '
@@ -681,7 +747,7 @@ def run_qlora(tag, tr, va, te, prompts, classes, first_ids, ctx_map, spk_mode):
                                      anon=True)
         enc_anon = [encode_example(tok, up, sys_msg) for up in anon_prompts]
         pv_anon = predict_df(model, tok, enc_anon, te, classes, first_ids)
-        f = P8 / tag / 'preds_qwen25_7b_test_anon.csv'
+        f = P8 / tag / f'preds_{RUN}_test_anon.csv'
         pv_anon.to_csv(f, index=False); persist(f)
         yte_tmp = te.true_label.map(l2i).values
         w_named = f1_score(yte_tmp, pv_te.pred_idx.values, average='weighted')
@@ -691,7 +757,7 @@ def run_qlora(tag, tr, va, te, prompts, classes, first_ids, ctx_map, spk_mode):
             f'{"WARNING: large drop suggests name/memorization reliance"
               if w_named - w_anon > 0.01 else "small delta: not name-dependent"}')
 
-    persist_tree(best_dir, f'win_victory/phase8/{tag}/adapter_{tag}')
+    persist_tree(best_dir, f'win_victory/phase8/{tag}/adapter_{RUN}_{tag}')
     yte = te.true_label.map(l2i).values
     met = dict(acc=accuracy_score(yte, pv_te.pred_idx.values),
                wf1=f1_score(yte, pv_te.pred_idx.values, average='weighted'),
@@ -699,9 +765,9 @@ def run_qlora(tag, tr, va, te, prompts, classes, first_ids, ctx_map, spk_mode):
                val_wf1=best_wf1, train_min=round(train_sec / 60, 1),
                peak_gb=round(peak_gb, 2))
     for sn, pvx in [('val', pv_val), ('test', pv_te)]:
-        f = P8 / tag / f'preds_qwen25_7b_{sn}.csv'
+        f = P8 / tag / f'preds_{RUN}_{sn}.csv'
         pvx.to_csv(f, index=False); persist(f)
-    log(f'  [{tag}/qwen25_7b] TEST acc={met["acc"]:.4f} wF1={met["wf1"]:.4f} '
+    log(f'  [{tag}/{RUN}] TEST acc={met["acc"]:.4f} wF1={met["wf1"]:.4f} '
         f'macroF1={met["macroF1"]:.4f} | val_wF1={best_wf1:.4f} '
         f'({train_sec/60:.1f}min peak={peak_gb:.1f}GB)', flush=True)
     del model, base
@@ -778,7 +844,7 @@ def ensemble_with_encoders(tag, pv_q_val, pv_q_test, va, te, classes, l2i):
     te_ids = te.utterance_id.values
     rows = []
 
-    models = {'qwen25_7b': (pv_q_val, pv_q_test)}
+    models = {RUN: (pv_q_val, pv_q_test)}
     models.update(enc)
     # temperature-scale each on val; ALL matrices aligned to split utterance order
     scaled = {}
@@ -792,18 +858,18 @@ def ensemble_with_encoders(tag, pv_q_val, pv_q_test, va, te, classes, l2i):
         scaled[name] = (_softmax(lv / T), _softmax(lt / T), T)
         log(f'  [{tag}] {name}: temperature T={T:.2f}')
     names = list(scaled)
-    if 'qwen25_7b' not in names:
+    if RUN not in names:
         return []
     for other in names:
-        if other == 'qwen25_7b':
+        if other == RUN:
             continue
         best_w, best_vw = 0.5, -1
         for w in np.arange(0.0, 1.01, 0.05):
-            mix = w * scaled['qwen25_7b'][0] + (1 - w) * scaled[other][0]
+            mix = w * scaled[RUN][0] + (1 - w) * scaled[other][0]
             vw = _wf1(yva, mix.argmax(1))
             if vw > best_vw:
                 best_vw, best_w = vw, w
-        mix_te = best_w * scaled['qwen25_7b'][1] + (1 - best_w) * scaled[other][1]
+        mix_te = best_w * scaled[RUN][1] + (1 - best_w) * scaled[other][1]
         pred = mix_te.argmax(1)
         rows.append(dict(run=f'ens_qwen+{other}@{best_w:.2f}', variant='xarch_ensemble',
                          val_wf1=best_vw, acc=accuracy_score(yte, pred),
@@ -817,7 +883,7 @@ def ensemble_with_encoders(tag, pv_q_val, pv_q_test, va, te, classes, l2i):
 def diagnostics(tag, pv_q, pv_enc, te, classes, l2i):
     y = te.true_label.values
     qp = pv_q.pred_label.values
-    print(f'\n[{tag}] error diagnostics (qwen25_7b, n={len(te)}):')
+    print(f'\n[{tag}] error diagnostics ({RUN}, n={len(te)}):')
     for a, b in FOCUS_PAIRS.get(tag, []):
         n = ((y == a) & (qp == b)).sum()
         tot = (y == a).sum()
@@ -846,7 +912,8 @@ def main():
     log('PHASE 8 — 7B causal LLM ERC (classification-by-verbalizer)')
     log(f'datasets={P8_DATASETS} model={P8_MODEL} spk={P8_SPK} '
         f'bs={BS}x{ACCUM} lr={LR} epochs={EPOCHS} past_k={PAST_K} fut_k={FUT_K} '
-        f'mode={"QLoRA-NF4" if USE_4BIT else "BF16-LoRA"}')
+        f'mode={"QLoRA-NF4" if USE_4BIT else "BF16-LoRA"} run={RUN} '
+        f'rdrop={P8_RDROP}(a={P8_RDROP_ALPHA}) cw={P8_CW}')
     log('=' * 72)
 
     summary = []
@@ -875,26 +942,26 @@ def main():
         log(f'[{ds}] label first-token map: '
             f'{ {c: full_map[c] for c in classes} }')
 
-        preds_exist = all((P8 / tag / f'preds_qwen25_7b_{s}.csv').exists()
+        preds_exist = all((P8 / tag / f'preds_{RUN}_{s}.csv').exists()
                           for s in ['val', 'test'])
         if preds_exist:
-            log(f'[{tag}/qwen25_7b] artifacts found — skipping training')
-            pv_q_val = pd.read_csv(P8 / tag / 'preds_qwen25_7b_val.csv')
-            pv_q_test = pd.read_csv(P8 / tag / 'preds_qwen25_7b_test.csv')
+            log(f'[{tag}/{RUN}] artifacts found — skipping training')
+            pv_q_val = pd.read_csv(P8 / tag / f'preds_{RUN}_val.csv')
+            pv_q_test = pd.read_csv(P8 / tag / f'preds_{RUN}_test.csv')
             yte = te.true_label.map(l2i).values
             met = dict(acc=accuracy_score(yte, pv_q_test.pred_idx.values),
                        wf1=_wf1(yte, pv_q_test.pred_idx.values),
                        macroF1=f1_score(yte, pv_q_test.pred_idx.values,
                                         average='macro'))
-            summary.append(dict(dataset=tag, run='qwen25_7b', **met))
+            summary.append(dict(dataset=tag, run=RUN, **met))
         else:
             prompts = get_prompts(tag, splits, ctx_map, classes, spk_mode)
             log(f'[{tag}] sample prompt:\n{"-"*50}\n{prompts["train"][0]}\n{"-"*50}')
             met = run_qlora(tag, tr, va, te, prompts, classes, first_ids,
                             ctx_map, spk_mode)
-            summary.append(dict(dataset=tag, run='qwen25_7b', **met))
-            pv_q_val = pd.read_csv(P8 / tag / 'preds_qwen25_7b_val.csv')
-            pv_q_test = pd.read_csv(P8 / tag / 'preds_qwen25_7b_test.csv')
+            summary.append(dict(dataset=tag, run=RUN, **met))
+            pv_q_val = pd.read_csv(P8 / tag / f'preds_{RUN}_val.csv')
+            pv_q_test = pd.read_csv(P8 / tag / f'preds_{RUN}_test.csv')
 
         # cross-architecture ensemble + diagnostics
         ens_rows = ensemble_with_encoders(tag, pv_q_val, pv_q_test, va, te,
