@@ -15,7 +15,7 @@ Context is assembled at TOKEN level (never truncates the target turn);
 target_mask marks exactly the "[TARGET] speaker: utterance" segment for
 mean-pooling. h_utt = concat(h_CLS, mean_pool(target_mask)) -> MLP head.
 
-Outputs: <OUT>/phase5/<dataset>/  (default OUT=/content/outputs)
+Outputs: <OUT>/win_victory/phase5/<dataset>/  (default OUT=/content/outputs)
 Mirror : every artifact copied to <P5_MIRROR> (default Drive p5_artifacts)
          the moment it is written; restored on startup (crash-safe).
 
@@ -51,7 +51,8 @@ DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
 print('Device:', DEVICE, '|', torch.cuda.get_device_name(0) if DEVICE == 'cuda' else '', flush=True)
 
 OUT = Path(os.environ.get('P5_OUT', '/content/outputs'))
-P5 = OUT / 'phase5'
+WIN = OUT / 'win_victory'
+P5 = WIN / 'phase5'
 for ds in ['iemocap', 'meld']:
     (P5 / ds).mkdir(parents=True, exist_ok=True)
 
@@ -417,7 +418,7 @@ def assemble_sample(past_ids, target_ids, future_ids, mode, tok):
 def get_samples(tag, mode, tok, splits, ctx_map, suffix='roberta'):
     """Cached tokenized context samples per split (keyed by tokenizer too —
     DeBERTa needs its own ids/tmask)."""
-    ck = OUT / 'p5_cache' / f'{tag}_{mode}_{suffix}_v2.pkl'
+    ck = WIN / 'p5_cache' / f'{tag}_{mode}_{suffix}_v2.pkl'
     if ck.exists():
         return pickle.load(open(ck, 'rb'))
     out = {}
@@ -933,6 +934,8 @@ for tag in P5_DATASETS:
     base_pdf = None
     base_wf1 = PHASE1_WF1[tag]
     bp = OUT / tag / 'preds_roberta.csv'
+    if not bp.exists():
+        bp = WIN / tag / 'preds_roberta.csv'   # post-consolidation location
     if bp.exists():
         base_pdf = pd.read_csv(bp)
         if {'true_label', 'pred_label'} <= set(base_pdf.columns):
