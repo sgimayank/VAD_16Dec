@@ -26,9 +26,11 @@ is a clean null (transition matrix ≈ uniform, inertia ≈ random on both
 datasets). The gain comes from context + target-span pooling alone.
 Single seed; full tables in `RESULTS.md`.
 
-Phase 4 layer-wise analysis still running (resumed after a
-transformers-v5 fix); early Part-1 probes suggest mid/upper layers beat
-the final layer — see `RESULTS.md` when complete.
+Phase 4 layer-wise analysis **complete — null result**: frozen probes
+favored mid layers, but fine-tuning shows no consistent depth advantage
+(final_layer wins on large + MELD; WLP weights ≈ uniform). See
+`RESULTS.md`. Phase 6 (WLP + speaker-delta pooling + R-Drop) running on
+MELD in a fresh Colab instance — Drive-independent.
 
 ---
 

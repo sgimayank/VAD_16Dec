@@ -139,9 +139,39 @@ MELD confusion pairs: joy→neutral 88→92/90/83; sadness→neutral
 `outputs/win_victory/phase5/<ds>/{ckpt_*,preds_*,crf_*}` +
 `phase5_summary.csv`; token caches in `p5_cache/`.
 
-## Phase 4 — Layer-Wise Depth Analysis (IN PROGRESS)
+## Phase 4 — Layer-Wise Depth Analysis (COMPLETE)
 
-Frozen every-3-layer probes (LR+MLP) on roberta-base/large + fine-tuning
-comparison (final_layer vs truncated_mid_upper vs weighted_layer_pooling)
-on both datasets. Crash-safe Drive mirror at `MyDrive/p4_artifacts/`.
-Results pending — see `outputs/layer_analysis/`.
+**Verdict: essentially NULL — layer-depth manipulation gives ±0.01 wF1
+with no consistent winner. The frozen-probe mid-band advantage does NOT
+transfer to fine-tuning. WLP learned weights ≈ uniform everywhere.**
+
+Part 1 (frozen probes, test wF1, mlp head): mid_band / band_concat beat
+the final layer consistently — e.g. IEMOCAP large mid_band 0.547 vs
+L24-final 0.529; MELD large mid_band 0.622 vs L24 0.609; k_best by val
+= 9 (base) / 12–15 (large).
+
+Part 2 (fine-tuning, test wF1):
+
+| dataset | model | final_layer | truncated_mid_upper | weighted_layer_pooling |
+|---|---|---|---|---|
+| iemocap | base | 0.5416 | 0.5473 (k=9) | 0.5490 |
+| iemocap | large | **0.5524** | 0.5427 (k=12) | 0.5448 |
+| meld | base | 0.6300 | 0.6319 (k=9) | 0.6298 |
+| meld | large | **0.6504** | 0.6368 (k=15) | 0.6421 |
+
+- Mid-layer variants help ONLY iemocap/base (+0.006–0.007 — within seed
+  noise ±0.01). On large and on MELD, `final_layer` wins or ties.
+- WLP learned layer weights ≈ uniform on every combo (base ~0.25 each;
+  large 0.124–0.128 across L3–L24) — no preferred depth band emerges
+  once the full network is trainable.
+- Part-3 ensembles (prob averaging, val-tuned α): no gain over best
+  single (iemocap 0.5561 vs 0.5524; meld 0.6461 vs 0.6504).
+- Confusion-pair deltas are small and inconsistent across variants.
+
+Implication for Phase 6: the WLP-delta architecture tests a *different*
+mechanism (token-level layer mixing + speaker-relative deltas under
+dialogue context), so it stays in the ladder — but Phase-4 evidence says
+layer-mixing alone is weak; expectations tempered.
+
+Artifacts: `MyDrive/p4_artifacts/layer_analysis/` (other instance's
+Drive) — download into `win_victory/layer_analysis/` when convenient.
