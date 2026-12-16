@@ -209,3 +209,81 @@ Findings:
 
 Artifacts: `win_victory/phase6/meld/` (preds CSVs + summary) — synced
 from the fresh instance; checkpoints remain on its Drive (`p6_artifacts`).
+
+## Phase 7 — Clean context ERC (WLP+delta dropped) + MLM verbalizer head — IN FLIGHT
+
+**Design (advisor-flagged confound fix):** Phase-6 R4 inherited the
+WLP+delta head that *lost* −0.013 wF1 on roberta-base (R2 vs R1). Phase 7
+drops WLP/delta entirely and tests the clean recipe + a novel head.
+
+Script: `phase7_erc.py` (P7_HEAD = clean|verbalizer|both; P7_SEED for
+multi-seed; Drive-free, skip-if-done, mirror auto).
+
+- **clean**: `concat(h_cls, mean_pool(last_hidden, target_mask))` →
+  Linear(2D→256)→LN→GELU→**Multi-Sample-Dropout(5)**→Linear(C).
+- **verbalizer**: same `past_future` window + cloze suffix
+  `Overall, {speaker} feels <mask>.` → pretrained MLM `lm_head` logits at
+  `<mask>`, averaged over 1–2 single-token verbalizers per class
+  (Phase-4-motivated: top layers are MLM-specialized — align ERC with
+  them instead of bypassing).
+- Both heads: **R-Drop** α=1.0 symmetric KL (fp32) + CE.
+- **IEMOCAP now uses SESSION-DISJOINT split**: Train=S1–S3 / Val=S4 /
+  Test=S5 (fixes Phase-5's same-dialogue val leak); `[SELF]`/`[OTHER]`
+  relative speaker tags; stage-aware context pools (train ctx=S1–3,
+  val ctx=S1–4, test ctx=S5). NOTE: not comparable to Phase-5's 0.6666 —
+  different val protocol; Phase-1 test=S5 still comparable.
+- T4-safe: fp16 + grad checkpointing + bs=4×accum=8, lr=1e-5, LLRD=0.95,
+  early stop patience=2/max 6 epochs on val wF1.
+- Runs: clean seed42 on T4; verbalizer seed42 on L4; clean seeds 100/2024
+  queued on spare L4 (seed-aware filenames `*_s<N>`; seed42 keeps legacy).
+
+## Phase 8 — Qwen2.5-7B causal LLM ERC — IN FLIGHT
+
+Script: `phase8_llm_erc.py` (A100 instance; USE_4BIT=0 → BF16-LoRA,
+1 → 4-bit QLoRA).
+
+- **InstructERC-style lever** (Qwen2.5-7B-Instruct replaces LLaMA2-7B).
+  Classification-by-verbalizer: single batched forward pass, first-token
+  logits over label words (verified distinct in Qwen tokenizer),
+  completion-only causal-LM loss + `<|im_end|>` termination. NO
+  model.generate().
+- Same splits as Phase 7 (MELD official / IEMOCAP session-disjoint),
+  same k=4 past + k=2 future context parity with encoders.
+- **Methodological controls (advisor review)**: neutral label-listing
+  system prompts only (no pair hints — avoids soft leakage); MELD
+  speaker-anonymization contamination check — test inference run twice,
+  named vs per-dialogue `Speaker_1/2/...`, delta logged (ONE data point;
+  deeper contamination analysis NOT yet done).
+- Post-hoc: temperature-scaled cross-architecture ensemble with Phase-7
+  encoder preds (auto-discovered, aligned by utterance_id), per-dataset
+  error diagnostics (happy→excited, frustrated→angry, fear/disgust recall).
+- LoRA r=16/α=32 all projections; cosine lr=1.5e-4; paged_adamw_8bit or
+  fused AdamW; left-padded inference (RoPE-exact).
+
+## External landscape analysis (for paper framing)
+
+**Text-only MELD wF1** (protocols vary — caveat required):
+VowelPrompt LLaMA-4-Scout-17B **70.12** · InstructERC LLaMA2-7B **69.15**
+· InstructERC LLaMA-3-8B 67.25 · discriminative cluster ~66.3–67.4
+(Skier/DualGATs/MPLP) · EmoBERTa-large 5-seed **65.61** · ours P6 ens
+**0.6589**. → We are at EmoBERTa parity, ~1pt below discriminative SOTA,
+~3pts below 7B-LLM SOTA. Phase 8 is the run that decides whether we cross.
+
+**AMB-DSGDN (ESWA 2026) text-branch ablation**: their T-only = frozen
+utterance-level RoBERTa features + intra/inter-speaker subgraphs +
+differential GCN → MELD wa-F1 **65.78**, full multimodal 66.18. Our
+serialized-attention text-only 0.6589 ≈ their graph-based text-only and
+within 0.3 of their FULL multimodal — direct evidence that explicit
+speaker-graph machinery is redundant given contextualized attention.
+IEMOCAP caveat: multimodal adds +7 there (acted audio/visual carry
+signal); claim must stay scoped to text-only ERC.
+
+**Differentiation strategy (agreed direction)**: the contribution is NOT
+"swap LLaMA→Qwen" — it is (a) the systematic negative-results analysis
+(CRF/layer-depth/VAD/transition structure all redundant under attention),
+(b) contamination-controlled evaluation (speaker anonymization — rare in
+ERC), (c) the simple recipe reaching LLM-class numbers, (d) cheap
+inference-only diagnostics (context-sensitivity, speaker-ablation) as
+measurements rather than assertions. Optional future arm: Phase 8b =
+Qwen + R-Drop + class-balanced loss (our regularizers transplanted to
+the LLM — currently NOT implemented).
