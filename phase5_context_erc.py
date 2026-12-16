@@ -58,7 +58,7 @@ for ds in ['iemocap', 'meld']:
 MIRROR = Path(os.environ.get('P5_MIRROR', '/content/drive/MyDrive/p5_artifacts'))
 MIRROR_ON = MIRROR.parent.exists()
 
-def log(msg):
+def log(msg, **_):
     print(f'[{datetime.now().strftime("%H:%M:%S")}] {msg}', flush=True)
 
 def persist(path):
@@ -144,7 +144,7 @@ IEM_DRIVE_IDS = ['1SEmJYIyRaowZ03x8X4uHcdBPYsAcjxhJ',
                  '1s1S6phAeJfNdAwglV8TSSCIafdwIAY6m']
 EMOTIONS_JSON_URL = ('https://raw.githubusercontent.com/tae898/multimodal-datasets'
                      '/main/IEMOCAP/emotions.json')
-UTT_RE = re.compile(r'^Ses\d+[MF]_(.+)_([MF])(\d+)$')
+UTT_RE = re.compile(r'^(Ses\d+[MF])_(.+)_([MF])(\d+)$')   # (prefix, body, spk, turn)
 LINE_RE = re.compile(r'^(\S+) \[[\d.]+-[\d.]+\]: (.*)$')
 
 def _drive_tar_candidates():
@@ -208,7 +208,7 @@ def iemocap_structure(df):
     """uid -> (dlg_id, sort_key, speaker_tag). Uses transcript FILE order when
     files are per-dialogue (validated); else falls back to utt-id parsing."""
     uids = set(df.utterance_id)
-    cache = Path('/content/iemocap_dialog_order.json')
+    cache = Path('/content/iemocap_dialog_order_v2.json')
     if cache.exists():
         omap = json.load(open(cache))
     else:
@@ -227,8 +227,9 @@ def iemocap_structure(df):
                     continue
                 mm = UTT_RE.match(m.group(1))
                 if mm:
-                    dlgs.add(mm.group(1))
-                    rows.append((m.group(1), mm.group(1), mm.group(2)))
+                    dlgs.add(mm.group(1) + '_' + mm.group(2))
+                    rows.append((m.group(1), mm.group(1) + '_' + mm.group(2),
+                                 mm.group(3)))
             total += 1
             if len(dlgs) <= 1 and rows:
                 single += 1
@@ -249,7 +250,8 @@ def iemocap_structure(df):
     for uid in uids:
         mm = UTT_RE.match(uid)
         if mm:
-            dlg, spk_letter, num = mm.group(1), mm.group(2), int(mm.group(3))
+            dlg = mm.group(1) + '_' + mm.group(2)
+            spk_letter, num = mm.group(3), int(mm.group(4))
         else:
             dlg, spk_letter, num = uid, '?', 0
         if uid in omap and frac > 0.8:
@@ -415,7 +417,7 @@ def assemble_sample(past_ids, target_ids, future_ids, mode, tok):
 def get_samples(tag, mode, tok, splits, ctx_map, suffix='roberta'):
     """Cached tokenized context samples per split (keyed by tokenizer too —
     DeBERTa needs its own ids/tmask)."""
-    ck = OUT / 'p5_cache' / f'{tag}_{mode}_{suffix}.pkl'
+    ck = OUT / 'p5_cache' / f'{tag}_{mode}_{suffix}_v2.pkl'
     if ck.exists():
         return pickle.load(open(ck, 'rb'))
     out = {}
@@ -707,6 +709,12 @@ def extract_run_features(model, samples, bs, tok):
     return np.concatenate(embs), np.concatenate(probs)
 
 def run_crf(tag, classes, tr, va, te, best_run, samples_map, tok, mdir):
+    meta_p = mdir / 'crf_meta.json'
+    if (mdir / 'preds_D_crf.csv').exists() and meta_p.exists():
+        meta = json.load(open(meta_p))
+        pdf = pd.read_csv(mdir / 'preds_D_crf.csv')
+        log(f'[{tag}/CRF] artifacts found — skipping', flush=True)
+        return meta['met'], meta['inertia'], pdf
     CRF = get_crf_class()
     l2i = {c: i for i, c in enumerate(classes)}
     ncls = len(classes)
@@ -846,6 +854,9 @@ def run_crf(tag, classes, tr, va, te, best_run, samples_map, tok, mdir):
     pdf = pd.DataFrame(rows)
     pdf.to_csv(mdir / 'preds_D_crf.csv', index=False)
     persist(mdir / 'preds_D_crf.csv')
+    json.dump({'met': {k: float(v) for k, v in met.items()},
+               'inertia': float(inertia)}, open(mdir / 'crf_meta.json', 'w'))
+    persist(mdir / 'crf_meta.json')
     del gru, emit, crf, data
     gc.collect()
     if DEVICE == 'cuda':
@@ -866,6 +877,41 @@ def rare_recalls(pdf, classes_tag):
         m = pdf.true_label == c
         out[f'recall_{c}'] = float((pdf.pred_label[m] == c).mean()) if m.sum() else np.nan
     return out
+
+def execute_run(tag, run_name, mode, use_eacl, classes, tr, va, te,
+                samples_getter, mdir, run_records, summary_rows,
+                model_name='roberta-base', lr_enc=LR_ENC, fp16=True,
+                grad_ckpt=False):
+    """Train a run — or skip if checkpoint+preds already exist (crash-safe)."""
+    ckpt = P5 / tag / f'ckpt_{run_name}.pt'
+    csv_v = mdir / f'preds_{run_name}_val.csv'
+    csv_t = mdir / f'preds_{run_name}_test.csv'
+    if ckpt.exists() and csv_v.exists() and csv_t.exists():
+        log(f'[{tag}/{run_name}] artifacts found — skipping training', flush=True)
+        pv_v = pd.read_csv(csv_v); pv_t = pd.read_csv(csv_t)
+        met = dict(
+            acc=accuracy_score(pv_t.true_label, pv_t.pred_label),
+            wf1=f1_score(pv_t.true_label, pv_t.pred_label, average='weighted'),
+            macroF1=f1_score(pv_t.true_label, pv_t.pred_label, average='macro'),
+            val_wf1=f1_score(pv_v.true_label, pv_v.pred_label,
+                             average='weighted'),
+            train_min=np.nan, peak_gb=np.nan)
+    else:
+        samples = samples_getter()
+        met, pv_v, pv_t = run_finetune(
+            tag, mode, use_eacl, run_name, classes, tr, va, te,
+            samples['train'], samples['val'], samples['test'],
+            model_name=model_name, lr_enc=lr_enc, fp16=fp16,
+            grad_ckpt=grad_ckpt)
+        pv_v.to_csv(csv_v, index=False); pv_t.to_csv(csv_t, index=False)
+        persist(csv_v); persist(csv_t)
+    run_records[run_name] = (met, mode, met['val_wf1'])
+    summary_rows.append(dict(dataset=tag, run=run_name, **met,
+                             **pair_counts(pv_t, tag),
+                             **rare_recalls(pv_t, tag)))
+    del pv_v, pv_t
+    gc.collect()
+    return met
 
 # ---------------- run ----------------
 print('=' * 72, flush=True)
@@ -920,68 +966,47 @@ for tag in P5_DATASETS:
     for mode in modes_needed:
         sample_cache[mode] = get_samples(tag, mode, tok, splits, ctx_map)
 
-    def S(mode, split):
-        return sample_cache[mode][split]
-
     # ---- Run A ----
     if 'A' in P5_RUNS:
-        met, pv_v, pv_t = run_finetune(
-            tag, 'past_only', False, 'A_past_only', classes,
-            tr, va, te, S('past_only', 'train'), S('past_only', 'val'),
-            S('past_only', 'test'))
-        pv_v.to_csv(mdir / 'preds_A_past_only_val.csv', index=False)
-        pv_t.to_csv(mdir / 'preds_A_past_only_test.csv', index=False)
-        persist(mdir / 'preds_A_past_only_val.csv'); persist(mdir / 'preds_A_past_only_test.csv')
-        run_records['A_past_only'] = (met, 'past_only', met['val_wf1'])
-        summary_rows.append(dict(dataset=tag, run='A_past_only', **met,
-                                 **pair_counts(pv_t, tag), **rare_recalls(pv_t, tag)))
-        del pv_v, pv_t; gc.collect()
+        execute_run(tag, 'A_past_only', 'past_only', False, classes, tr, va, te,
+                    lambda: sample_cache['past_only'], mdir, run_records,
+                    summary_rows)
 
     # ---- Run B ----
     if 'B' in P5_RUNS:
-        met, pv_v, pv_t = run_finetune(
-            tag, 'past_future', False, 'B_past_future', classes,
-            tr, va, te, S('past_future', 'train'), S('past_future', 'val'),
-            S('past_future', 'test'))
-        pv_v.to_csv(mdir / 'preds_B_past_future_val.csv', index=False)
-        pv_t.to_csv(mdir / 'preds_B_past_future_test.csv', index=False)
-        persist(mdir / 'preds_B_past_future_val.csv'); persist(mdir / 'preds_B_past_future_test.csv')
-        run_records['B_past_future'] = (met, 'past_future', met['val_wf1'])
-        summary_rows.append(dict(dataset=tag, run='B_past_future', **met,
-                                 **pair_counts(pv_t, tag), **rare_recalls(pv_t, tag)))
-        del pv_v, pv_t; gc.collect()
+        execute_run(tag, 'B_past_future', 'past_future', False, classes,
+                    tr, va, te, lambda: sample_cache['past_future'], mdir,
+                    run_records, summary_rows)
 
-    # ---- optional DeBERTa Run-B replica (own tokenizer -> own sample cache) ----
+    # ---- optional DeBERTa Run-B replica (own tokenizer -> own samples) ----
     if P5_DEBERTA and 'B' in P5_RUNS:
-        tok_deb = AutoTokenizer.from_pretrained('microsoft/deberta-v3-base')
-        deb_samples = {}
-        for split_name, d in [('train', tr), ('val', va), ('test', te)]:
-            ids, tm = build_samples_for_split(d, ctx_map[split_name],
-                                              'past_future', tok_deb)
-            deb_samples[split_name] = (ids, tm)
-        met, pv_v, pv_t = run_finetune(
-            tag, 'past_future', False, 'B_deberta', classes,
-            tr, va, te, deb_samples['train'], deb_samples['val'],
-            deb_samples['test'],
-            model_name='microsoft/deberta-v3-base', lr_enc=1.5e-5,
-            fp16=False, grad_ckpt=True)
-        pv_v.to_csv(mdir / 'preds_B_deberta_val.csv', index=False)
-        pv_t.to_csv(mdir / 'preds_B_deberta_test.csv', index=False)
-        persist(mdir / 'preds_B_deberta_val.csv'); persist(mdir / 'preds_B_deberta_test.csv')
-        run_records['B_deberta'] = (met, 'past_future', met['val_wf1'])
-        summary_rows.append(dict(dataset=tag, run='B_deberta', **met,
-                                 **pair_counts(pv_t, tag), **rare_recalls(pv_t, tag)))
-        # simple prob ensemble with roberta B on val->test
+        deb_done = ((P5 / tag / 'ckpt_B_deberta.pt').exists()
+                    and (mdir / 'preds_B_deberta_test.csv').exists()
+                    and (mdir / 'preds_B_deberta_val.csv').exists())
+        if deb_done:
+            deb_samples = None
+        else:
+            tok_deb = AutoTokenizer.from_pretrained('microsoft/deberta-v3-base')
+            deb_samples = {sn: build_samples_for_split(d, ctx_map[sn],
+                                                       'past_future', tok_deb)
+                           for sn, d in splits.items()}
+        execute_run(tag, 'B_deberta', 'past_future', False, classes, tr, va, te,
+                    lambda: deb_samples, mdir, run_records, summary_rows,
+                    model_name='microsoft/deberta-v3-base', lr_enc=1.5e-5,
+                    fp16=False, grad_ckpt=True)
+        # simple prob ensemble with roberta B (reads saved preds -> works on skip too)
         rb_t = pd.read_csv(mdir / 'preds_B_past_future_test.csv')
         rb_v = pd.read_csv(mdir / 'preds_B_past_future_val.csv')
+        db_t = pd.read_csv(mdir / 'preds_B_deberta_test.csv')
+        db_v = pd.read_csv(mdir / 'preds_B_deberta_val.csv')
         pcols = [f'p_{c}' for c in classes]
         l2i = {c: i for i, c in enumerate(classes)}
         ids_t = rb_t.set_index('utterance_id').index
         ids_v = rb_v.set_index('utterance_id').index
-        P1t = rb_t.set_index('utterance_id')[pcols].reindex(ids_t).values
-        P2t = pv_t.set_index('utterance_id')[pcols].reindex(ids_t).values
-        P1v = rb_v.set_index('utterance_id')[pcols].reindex(ids_v).values
-        P2v = pv_v.set_index('utterance_id')[pcols].reindex(ids_v).values
+        P1t = rb_t.set_index('utterance_id')[pcols].reindex(ids_t).fillna(0).values
+        P2t = db_t.set_index('utterance_id')[pcols].reindex(ids_t).fillna(0).values
+        P1v = rb_v.set_index('utterance_id')[pcols].reindex(ids_v).fillna(0).values
+        P2v = db_v.set_index('utterance_id')[pcols].reindex(ids_v).fillna(0).values
         yv = rb_v.set_index('utterance_id').loc[ids_v, 'true_label'].map(l2i).values
         yt = rb_t.set_index('utterance_id').loc[ids_t, 'true_label'].map(l2i).values
         best_a, best_w = 0.5, -1
@@ -1002,7 +1027,7 @@ for tag in P5_DATASETS:
                                  **rare_recalls(ens_pdf, tag)))
         log(f'[{tag}] deberta+roberta ensemble alpha={best_a:.1f} '
             f'test_wF1={emet["wf1"]:.4f}', flush=True)
-        del pv_v, pv_t; gc.collect()
+        del rb_t, rb_v, db_t, db_v; gc.collect()
 
     # ---- pick best context among A/B by val wF1 ----
     ctx_candidates = {k: v for k, v in run_records.items()
@@ -1014,17 +1039,9 @@ for tag in P5_DATASETS:
 
     # ---- Run C: best context + EACL ----
     if 'C' in P5_RUNS:
-        met, pv_v, pv_t = run_finetune(
-            tag, best_ctx_mode, True, 'C_eacl', classes,
-            tr, va, te, S(best_ctx_mode, 'train'), S(best_ctx_mode, 'val'),
-            S(best_ctx_mode, 'test'))
-        pv_v.to_csv(mdir / 'preds_C_eacl_val.csv', index=False)
-        pv_t.to_csv(mdir / 'preds_C_eacl_test.csv', index=False)
-        persist(mdir / 'preds_C_eacl_val.csv'); persist(mdir / 'preds_C_eacl_test.csv')
-        run_records['C_eacl'] = (met, best_ctx_mode, met['val_wf1'])
-        summary_rows.append(dict(dataset=tag, run='C_eacl', **met,
-                                 **pair_counts(pv_t, tag), **rare_recalls(pv_t, tag)))
-        del pv_v, pv_t; gc.collect()
+        execute_run(tag, 'C_eacl', best_ctx_mode, True, classes, tr, va, te,
+                    lambda: sample_cache[best_ctx_mode], mdir, run_records,
+                    summary_rows)
 
     # ---- Run D: CRF on best of A/B/C (roberta runs only) ----
     if 'D' in P5_RUNS:
