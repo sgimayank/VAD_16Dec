@@ -675,11 +675,22 @@ def run_finetune(tag, head, model_name, tr, va, te, samples, classes, l2i,
         model._model_name = model_name
         model.set_token_lists([torch.tensor(x) for x in verb_tok_lists])
         head_params = []
-    if DEVICE == 'cuda':
+    # memory-aware config: big GPUs (L4 24GB/A100) skip gradient checkpointing
+    # (exact same math, ~30% faster) and use bs8 x accum4 — effective batch
+    # stays 32 either way, so results are comparable across hardware.
+    vram_gb = (torch.cuda.get_device_properties(0).total_memory / 2**30
+               if DEVICE == 'cuda' else 0)
+    bigmem = vram_gb >= 20 and os.environ.get('P7_CKPT', '0') not in ('1', 'true')
+    if 'large' in model_name:
+        bs, accum = (8, 4) if bigmem else (4, 8)
+    else:
+        bs, accum = (8, 4)
+    use_ckpt = ('large' in model_name) and not bigmem
+    if DEVICE == 'cuda' and use_ckpt:
         enc = model.encoder
         gc = getattr(enc, 'gradient_checkpointing_enable', None) or \
              getattr(enc, 'set_gradient_checkpointing', None)
-        if gc is not None and 'large' in model_name:
+        if gc is not None:
             try:
                 gc(gradient_checkpointing_kwargs={'use_reentrant': False})
             except TypeError:
@@ -692,10 +703,12 @@ def run_finetune(tag, head, model_name, tr, va, te, samples, classes, l2i,
             except Exception:
                 pass
             log(f'  [{tag}/{head}] grad checkpointing ON')
+    elif DEVICE == 'cuda' and 'large' in model_name:
+        log(f'  [{tag}/{head}] grad checkpointing OFF (VRAM {vram_gb:.0f}GB '
+            f'>= 20GB, bs={bs}x{accum})')
 
     pad_id = tok.pad_token_id
     ytr = tr.true_label.map(l2i).values
-    bs, accum = (4, 8) if 'large' in model_name else (8, 4)
     lr_enc = 1e-5 if 'large' in model_name else 2e-5
     ds_tr = P7Dataset(samples['train'], ytr)
     loader = DataLoader(ds_tr, batch_size=bs, shuffle=True, num_workers=2,
