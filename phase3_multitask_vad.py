@@ -241,6 +241,10 @@ def load_iemocap():
             rows.append(dict(utterance_id=uid, split_key=side,
                              text=trans.get(uid, ''), true_label=lab))
     df = pd.DataFrame(rows)
+    cov = (df.text.str.len() > 0).mean()
+    print(f'IEMOCAP transcript coverage: {cov:.1%} non-empty', flush=True)
+    assert cov > 0.95, (f'IEMOCAP transcript coverage {cov:.1%} < 95% — '
+                        'tar layout or regex drift? aborting before training')
     pool = df[df.split_key == 'trainval'].drop(columns='split_key')
     te = df[df.split_key == 'test'].drop(columns='split_key')
     tr, va = train_test_split(pool, test_size=0.10, stratify=pool.true_label,
@@ -255,9 +259,11 @@ def load_meld():
     dfs = {}
     for name in ['train_sent_emo', 'dev_sent_emo', 'test_sent_emo']:
         p = raw / f'{name}.csv'
-        if not p.exists():
+        if not p.exists() or p.stat().st_size < 10_000:
             urllib.request.urlretrieve(f'{MELD_BASE}/{name}.csv', p)
         dfs[name.split('_')[0]] = pd.read_csv(p, encoding='utf-8')
+        assert len(dfs[name.split('_')[0]]) > 500, \
+            f'{name}.csv suspiciously small ({len(dfs[name.split("_")[0]])} rows) — truncated download?'
     def norm(d):
         d = d.copy()
         d['utterance_id'] = ('dia' + d['Dialogue_ID'].astype(str) +
@@ -488,26 +494,36 @@ for tag, loader, classes in [('iemocap', load_iemocap, IEM_CLASSES),
         print(f'  [{tag}/lam={lam}] TEST acc={m["acc"]:.4f} wF1={m["wf1"]:.4f} '
               f'macroF1={m["macroF1"]:.4f} | vadR2(V/A/D)='
               f'{["%.3f" % x for x in r2s]}', flush=True)
+        tp.to_csv(OUT / tag / f'phase3_preds_lam{lam}.csv', index=False)
         del tp; gc.collect()
 
     # ---- report ----
-    print(f'\n===== {tag}: wF1 by lambda =====')
-    print(pd.DataFrame({f'lam={l}': [ds_results[l]['metrics']['wf1']] for l in LAMBDAS}).T.to_string())
+    # lambda is selected on VAL wF1 (early-stop best), over ALL lambdas incl. 0.0 —
+    # never on test metrics.
+    print(f'\n===== {tag}: val wF1 (selection) vs test wF1 =====')
+    print(pd.DataFrame({f'lam={l}': [ds_results[l]['best_val_wf1'],
+                                    ds_results[l]['metrics']['wf1']]
+                        for l in LAMBDAS},
+                       index=['val_wF1', 'test_wF1']).round(4).to_string())
     print(f'\n===== {tag}: per-class recall by lambda =====')
     rec_df = pd.DataFrame({f'lam={l}': ds_results[l]['recalls'] for l in LAMBDAS})
     print(rec_df.round(4).to_string())
-    # focus-pair transition counts at best-vs-baseline lambda
-    base = ds_results[0.0]['preds']; best_lam = max(LAMBDAS[1:], key=lambda l: ds_results[l]['metrics']['wf1'])
-    alt = ds_results[best_lam]['preds']
-    print(f'\n[{tag}] best lambda={best_lam} (wF1={ds_results[best_lam]["metrics"]["wf1"]:.4f} '
-          f'vs baseline {ds_results[0.0]["metrics"]["wf1"]:.4f})')
+    best_lam = max(LAMBDAS, key=lambda l: ds_results[l]['best_val_wf1'])
+    test_best = max(LAMBDAS, key=lambda l: ds_results[l]['metrics']['wf1'])
+    if test_best != best_lam:
+        print(f'  [NOTE] test-best lambda={test_best} differs from val-best '
+              f'lambda={best_lam}; reporting val-best (no test leakage).')
+    base = ds_results[0.0]['preds']; alt = ds_results[best_lam]['preds']
+    print(f'\n[{tag}] best lambda={best_lam} by VAL wF1='
+          f'{ds_results[best_lam]["best_val_wf1"]:.4f} (test wF1='
+          f'{ds_results[best_lam]["metrics"]["wf1"]:.4f} vs baseline '
+          f'{ds_results[0.0]["metrics"]["wf1"]:.4f})')
+    if best_lam == 0.0:
+        print('  (val-best is the baseline: VAD aux task did not help)')
     for a, b in FOCUS_PAIRS[tag]:
         n_base = int(((base.true_label == a) & (base.pred_label == b)).sum())
         n_alt = int(((alt.true_label == a) & (alt.pred_label == b)).sum())
         print(f'  {a}->{b}: baseline n={n_base} -> lam={best_lam} n={n_alt}')
-
-    # save per-dataset preds for best lambda + results table
-    ds_results[best_lam]['preds'].to_csv(OUT / tag / f'phase3_preds_lam{best_lam}.csv', index=False)
     for lam in LAMBDAS:
         r = ds_results[lam]
         results.append(dict(dataset=tag, lam=lam,

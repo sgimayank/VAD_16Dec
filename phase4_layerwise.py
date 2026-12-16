@@ -218,6 +218,10 @@ def load_iemocap():
             rows.append(dict(utterance_id=uid, split_key=side,
                              text=trans.get(uid, ''), true_label=lab))
     df = pd.DataFrame(rows)
+    cov = (df.text.str.len() > 0).mean()
+    print(f'IEMOCAP transcript coverage: {cov:.1%} non-empty', flush=True)
+    assert cov > 0.95, (f'IEMOCAP transcript coverage {cov:.1%} < 95% — '
+                        'tar layout or regex drift? aborting before training')
     pool = df[df.split_key == 'trainval'].drop(columns='split_key')
     te = df[df.split_key == 'test'].drop(columns='split_key')
     tr, va = train_test_split(pool, test_size=0.10, stratify=pool.true_label,
@@ -232,9 +236,11 @@ def load_meld():
     dfs = {}
     for name in ['train_sent_emo', 'dev_sent_emo', 'test_sent_emo']:
         p = raw / f'{name}.csv'
-        if not p.exists():
+        if not p.exists() or p.stat().st_size < 10_000:
             urllib.request.urlretrieve(f'{MELD_BASE}/{name}.csv', p)
         dfs[name.split('_')[0]] = pd.read_csv(p, encoding='utf-8')
+        assert len(dfs[name.split('_')[0]]) > 500, \
+            f'{name}.csv suspiciously small — truncated download?'
     def norm(d):
         d = d.copy()
         d['utterance_id'] = ('dia' + d['Dialogue_ID'].astype(str) +

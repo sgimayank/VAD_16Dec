@@ -1,0 +1,9 @@
+# Minimum versions verified working on Colab (Python 3.11+, CUDA GPU).
+# Not strict pins — Colab images float; these are floors, not ceilings.
+torch>=2.3
+transformers>=4.40
+scikit-learn>=1.4
+pandas>=2.0
+numpy>=1.26
+matplotlib>=3.8
+gdown>=5.0
