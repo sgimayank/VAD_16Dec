@@ -1,0 +1,4 @@
+# Experiment artifacts — downloaded from Colab/Drive, not source
+win_victory/
+__pycache__/
+*.pyc
