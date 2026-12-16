@@ -336,6 +336,57 @@ measurements rather than assertions. Phase 8b = Qwen + R-Drop + invsqrt
 class-balanced CE + LoRA-r64 + 6 epochs (IMPLEMENTED in ec8714f/3d6f4de,
 IN FLIGHT on A100 as `qwen25_7b_rd_cw_r64` — see fleet status below).
 
+## Phase 7 — clean-large 3-seed campaign COMPLETE (2026-12-16)
+
+Seeds 42/100/2024, both datasets, L4, memory-aware config (bs8x4, no
+ckpt). Full artifacts in Drive mirror incl. per-run meta jsons. Total
+wall time ~2.25 h for 3 seeds x 2 datasets.
+
+### MELD test (mean ± std, n=3 seeds)
+
+| metric | mean ± std | seed42 | s100 | s2024 |
+|---|---|---|---|---|
+| wF1 | **0.6597 ± 0.0042** | 0.6559 | 0.6642 | 0.6589 |
+| macroF1 | **0.5058 ± 0.0085** | 0.4965 | 0.5131 | 0.5078 |
+| acc | 0.6634 ± 0.0014 | 0.6621 | 0.6648 | 0.6632 |
+
+val wF1 0.6929–0.6966 across seeds (val-selected best epochs 4–6;
+early stopping triggered or epoch cap with val still high — mild
+undertraining signal, not pursued for consistency).
+
+### IEMOCAP test — session-disjoint S1-3/S4/S5 (mean ± std, n=3 seeds)
+
+| metric | mean ± std | seed42 | s100 | s2024 |
+|---|---|---|---|---|
+| wF1 | **0.6810 ± 0.0022** | 0.6831 | 0.6788 | 0.6810 |
+| macroF1 | **0.6601 ± 0.0038** | 0.6620 | 0.6558 | 0.6626 |
+| acc | 0.6831 ± 0.0027 | 0.6862 | 0.6813 | 0.6819 |
+
+### Interpretation
+
+- **Confound-removal thesis CONFIRMED**: the clean single model
+  (0.6597) matches the Phase-6 ensemble (0.6589) on MELD — stripping
+  WLP+delta cost nothing, and a single model now does what needed an
+  ensemble. Advisor's prediction correct.
+- **MELD vs external**: above EmoBERTa-large 5-seed (0.6561) and
+  AMB-DSGDN text-branch-with-graphs (0.6578); slightly below the
+  discriminative cluster (~0.663–0.674) and the Qwen-7B baseline
+  (0.6650, single seed — no error bar).
+- **IEMOCAP corrected-protocol numbers are strong**: 0.6810 ± 0.0022,
+  far above the old leaky Phase-5 reference (0.6666, non-comparable
+  protocol) and essentially at AMB-DSGDN text-only parity (0.6863,
+  different protocol — caveat). Below InstructERC (0.7139) and the
+  Qwen baseline (0.6912).
+- **Seed variance is SMALL** (±0.2–0.4 wF1 pts) — the recipe is
+  stable; mean±std publication requirement satisfied.
+- **Val-test inversion on IEMOCAP confirmed across seeds** (val
+  0.60–0.62 vs test 0.68): S4 is intrinsically harder than S5 —
+  must be reported; model selection unaffected.
+- MELD val (~0.69) vs test (~0.66) goes the other way — known MELD
+  distribution shift; report both.
+- Post-hoc temperature+prior calibration adds ~+0.3–0.5 macroF1 on
+  both datasets (adj rows in per-dataset summaries).
+
 ## Current experiment fleet status (2026-12-16, updated while runs in flight)
 
 | instance | job | run names / artifacts | status |
