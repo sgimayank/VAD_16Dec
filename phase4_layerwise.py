@@ -20,6 +20,8 @@ Split :  P4_MODELS=base python phase4_layerwise.py   # run base & large in paral
          P4_OUT=/content/drive/MyDrive/p4out          # share artifacts via Drive
 """
 import os, re, gc, json, random, tarfile, urllib.request, warnings, time
+import shutil
+from datetime import datetime
 os.environ.setdefault('PYTORCH_CUDA_ALLOC_CONF', 'expandable_segments:True')
 from pathlib import Path
 
@@ -51,6 +53,48 @@ OUT = Path(os.environ.get('P4_OUT', '/content/outputs'))
 LA = OUT / 'layer_analysis'
 for ds in ['iemocap', 'meld']:
     (LA / ds).mkdir(parents=True, exist_ok=True)
+
+# ---- Drive mirror: every artifact is copied to Drive the moment it is written,
+# so a dead Colab runtime loses nothing. On startup, artifacts are restored.
+MIRROR = Path(os.environ.get('P4_MIRROR', '/content/drive/MyDrive/p4_artifacts'))
+MIRROR_ON = MIRROR.parent.exists()
+
+def log(msg):
+    print(f'[{datetime.now().strftime("%H:%M:%S")}] {msg}', flush=True)
+
+def persist(path):
+    """Copy a finished artifact into the Drive mirror immediately."""
+    if not MIRROR_ON:
+        return
+    try:
+        dst = MIRROR / Path(path).relative_to(OUT)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, dst)
+        log(f'  [mirror] {Path(path).relative_to(OUT)}')
+    except Exception as e:
+        log(f'  [mirror] FAILED {path}: {e}')
+
+def restore_from_mirror():
+    """Recover mirrored artifacts into OUT (fresh instance after a crash)."""
+    if not MIRROR_ON or not MIRROR.exists():
+        return
+    n = 0
+    for src in sorted(MIRROR.rglob('*')):
+        if not src.is_file():
+            continue
+        dst = OUT / src.relative_to(MIRROR)
+        if not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                shutil.copy2(src, dst)
+                n += 1
+            except Exception as e:
+                log(f'  [restore] FAILED {src.name}: {e}')
+    if n:
+        log(f'[restore] recovered {n} artifact(s) from {MIRROR} -> {OUT}')
+
+restore_from_mirror()
+log(f'mirror={"ON -> " + str(MIRROR) if MIRROR_ON else "OFF (mount Drive or set P4_MIRROR)"}')
 
 P4_MODE = os.environ.get('P4_MODE', 'all')
 P4_MODELS = [m.strip() for m in os.environ.get('P4_MODELS', 'base,large').split(',') if m.strip()]
@@ -327,8 +371,9 @@ def extract_embeddings(hf_name, spec, all_texts, tok, splits, y, ids_list, out_d
     arrays['wc'] = np.array([len(str(t).split()) for t in all_texts], dtype=np.int64)
     arrays['ids'] = np.array(ids_list)
     np.savez(npz_path, **arrays)
-    print(f'  saved {npz_path} ({npz_path.stat().st_size/1e6:.0f} MB, '
-          f'{(time.time()-t0)/60:.1f}min)', flush=True)
+    log(f'  saved {npz_path} ({npz_path.stat().st_size/1e6:.0f} MB, '
+        f'{(time.time()-t0)/60:.1f}min)')
+    persist(npz_path)
     return npz_path
 
 def band_feature(z, bands, L, D, N):
@@ -586,6 +631,36 @@ def train_finetune(tr, va, te, classes, tag, model_key, variant, k_best):
         torch.cuda.empty_cache()
     return met, train_sec, peak_gb, extra, pv_val, pv_te
 
+def plot_depth_curves(tag):
+    """wF1 & macroF1 vs normalized depth — reads ALL model CSVs on disk, so it
+    produces the combined figure whenever both backbones' part1 data exist
+    (called again in part3 for split-instance runs)."""
+    files = sorted((LA / tag).glob('*/part1_probe_results.csv'))
+    if not files:
+        return
+    dres = pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
+    fig, axes = plt.subplots(1, 2, figsize=(13, 5))
+    for ax, metric in zip(axes, ['wf1', 'macroF1']):
+        for mk in sorted(dres.model.unique()):
+            spec = MODELS[mk]
+            for probe, ls in [('lr', '-'), ('mlp', '--')]:
+                sub = dres[(dres.model == mk) & (dres.probe == probe)]
+                sub = sub[sub.feature.str.match(r'L\d\d')].copy()
+                if sub.empty:
+                    continue
+                sub['depth'] = sub.feature.str[1:].astype(int) / spec['n_layers']
+                sub = sub.sort_values('depth')
+                ax.plot(sub.depth, sub[metric], ls, marker='o',
+                        label=f'{mk}-{probe}')
+        ax.set_xlabel('normalized depth k/L'); ax.set_ylabel(f'Test {metric}')
+        ax.set_title(f'{tag}: {metric} vs depth'); ax.legend(fontsize=8)
+        ax.grid(alpha=0.3)
+    fig.tight_layout()
+    fp = LA / tag / 'part1_depth_curves.png'
+    fig.savefig(fp, dpi=150)
+    plt.close(fig)
+    persist(fp)
+
 # ---------------- run ----------------
 print('=' * 72, flush=True)
 print('PHASE 4 — Layer-Wise Depth Analysis & Weighted Layer Pooling', flush=True)
@@ -598,11 +673,12 @@ PART1_ROWS = []     # probe result rows
 
 # ---------- PART 1 ----------
 if P4_MODE in ('all', 'part1'):
-    print('\n########## PART 1: frozen layer-wise sweep ##########', flush=True)
+    log('########## PART 1: frozen layer-wise sweep ##########')
     tok_by_model = {}
     for tag in P4_DATASETS:
         classes = DATASETS[tag]
         tr, va, te = LOADERS[tag]()
+        log(f'[{tag}] splits ready: train={len(tr)} val={len(va)} test={len(te)}')
         all_df = pd.concat([tr, va, te], ignore_index=True)
         splits = np.array([0] * len(tr) + [1] * len(va) + [2] * len(te))
         l2i = {c: i for i, c in enumerate(classes)}
@@ -678,36 +754,20 @@ if P4_MODE in ('all', 'part1'):
                 KBEST[(tag, mk)] = k
                 print(f'  [{tag}/{mk}] k_best={k} ({fname}, mean_val_wF1={sc:.4f}; '
                       f'default={spec["default_k"]})', flush=True)
-            pd.DataFrame(rows).to_csv(mdir / 'part1_probe_results.csv', index=False)
-            pd.DataFrame(pc_rows).to_csv(mdir / 'part1_perclass_f1.csv', index=False)
-            pd.DataFrame(lb_rows).to_csv(mdir / 'part1_lengthbin.csv', index=False)
+            for fn, df_ in [('part1_probe_results.csv', pd.DataFrame(rows)),
+                            ('part1_perclass_f1.csv', pd.DataFrame(pc_rows)),
+                            ('part1_lengthbin.csv', pd.DataFrame(lb_rows))]:
+                p = mdir / fn
+                df_.to_csv(p, index=False)
+                persist(p)
+            log(f'  [{tag}/{mk}] part1 done — CSVs saved+mirrored')
             PART1_ROWS += rows
         del all_df, texts, y, splits, wc, ids_list; gc.collect()
 
     # ---- Part 1 aggregate outputs per dataset ----
     for tag in P4_DATASETS:
-        dres = pd.DataFrame([r for r in PART1_ROWS if r['dataset'] == tag])
-        if dres.empty:
-            continue
+        plot_depth_curves(tag)
         classes = DATASETS[tag]
-        # depth curves: wF1 & macroF1 vs normalized depth, both models, both probes
-        fig, axes = plt.subplots(1, 2, figsize=(13, 5))
-        for ax, metric in zip(axes, ['wf1', 'macroF1']):
-            for mk in P4_MODELS:
-                spec = MODELS[mk]
-                for probe, ls in [('lr', '-'), ('mlp', '--')]:
-                    sub = dres[(dres.model == mk) & (dres.probe == probe)]
-                    sub = sub[sub.feature.str.match(r'L\d\d')].copy()
-                    sub['depth'] = sub.feature.str[1:].astype(int) / spec['n_layers']
-                    sub = sub.sort_values('depth')
-                    ax.plot(sub.depth, sub[metric], ls, marker='o',
-                            label=f'{mk}-{probe}')
-            ax.set_xlabel('normalized depth k/L'); ax.set_ylabel(f'Test {metric}')
-            ax.set_title(f'{tag}: {metric} vs depth'); ax.legend(fontsize=8)
-            ax.grid(alpha=0.3)
-        fig.tight_layout()
-        fig.savefig(LA / tag / 'part1_depth_curves.png', dpi=150)
-        plt.close(fig)
         # per-class F1 depth curves per model (lr & mlp panels)
         for mk in P4_MODELS:
             mdir = LA / tag / mk
@@ -727,8 +787,10 @@ if P4_MODE in ('all', 'part1'):
                 ax.set_xlabel('normalized depth'); ax.set_ylabel('F1')
                 ax.legend(fontsize=7); ax.grid(alpha=0.3)
             fig.tight_layout()
-            fig.savefig(mdir / 'part1_perclass_depth.png', dpi=150)
+            fp = mdir / 'part1_perclass_depth.png'
+            fig.savefig(fp, dpi=150)
             plt.close(fig)
+            persist(fp)
             # length-bin wF1 per layer
             lbdf = pd.read_csv(mdir / 'part1_lengthbin.csv')
             lbdf = lbdf[lbdf.feature.str.match(r'L\d\d')].copy()
@@ -744,23 +806,28 @@ if P4_MODE in ('all', 'part1'):
                 ax.set_xlabel('normalized depth'); ax.set_ylabel('wF1')
                 ax.legend(fontsize=7); ax.grid(alpha=0.3)
             fig.tight_layout()
-            fig.savefig(mdir / 'part1_lengthbin_depth.png', dpi=150)
+            fp = mdir / 'part1_lengthbin_depth.png'
+            fig.savefig(fp, dpi=150)
             plt.close(fig)
+            persist(fp)
     # persist kbest
     for (tag, mk), k in KBEST.items():
-        (LA / tag / mk / 'kbest.json').write_text(json.dumps({'k_best': k}))
+        p = LA / tag / mk / 'kbest.json'
+        p.write_text(json.dumps({'k_best': k}))
+        persist(p)
 
 # ---------- PART 2 ----------
 if P4_MODE in ('all', 'part2'):
-    print('\n########## PART 2: fine-tuning comparison ##########', flush=True)
-    runs_csv = LA / 'part2_runs.csv'
+    log('########## PART 2: fine-tuning comparison ##########')
     for tag in P4_DATASETS:
         classes = DATASETS[tag]
         tr, va, te = LOADERS[tag]()
+        log(f'[{tag}] splits ready for fine-tuning')
         for mk in P4_MODELS:
             spec = MODELS[mk]
             mdir = LA / tag / mk
             mdir.mkdir(parents=True, exist_ok=True)
+            runs_csv = mdir / 'part2_runs.csv'   # per dataset+model: parallel-safe
             kf = mdir / 'kbest.json'
             k_best = (json.loads(kf.read_text())['k_best'] if kf.exists() else None)
             if k_best is None:
@@ -771,8 +838,10 @@ if P4_MODE in ('all', 'part2'):
                 print(f'\n--- [{tag}/{mk}/{variant}] ---', flush=True)
                 met, tsec, peak, extra, pv_val, pv_te = train_finetune(
                     tr, va, te, classes, tag, mk, variant, k_best)
-                pv_val.to_csv(mdir / f'preds_{variant}_val.csv', index=False)
-                pv_te.to_csv(mdir / f'preds_{variant}_test.csv', index=False)
+                for split_name, pv in [('val', pv_val), ('test', pv_te)]:
+                    p = mdir / f'preds_{variant}_{split_name}.csv'
+                    pv.to_csv(p, index=False)
+                    persist(p)
                 k_used = (k_best or spec['default_k']
                           if variant == 'truncated_mid_upper' else '')
                 rec = dict(dataset=tag, model=mk, variant=variant,
@@ -784,19 +853,34 @@ if P4_MODE in ('all', 'part2'):
                 for kk, vv in extra.get('wlp_weights', {}).items():
                     rec[f'w_{kk}'] = vv
                 RUNS.append(rec)
+                # incremental runs csv — survives a mid-run crash
+                rdf_new = (pd.concat([pd.read_csv(runs_csv),
+                                      pd.DataFrame([rec])], ignore_index=True)
+                           if runs_csv.exists() else pd.DataFrame([rec]))
+                rdf_new.to_csv(runs_csv, index=False)
+                persist(runs_csv)
                 print(f'  -> TEST acc={met["acc"]:.4f} wF1={met["wf1"]:.4f} '
                       f'macroF1={met["macroF1"]:.4f} | {tsec/60:.1f}min '
                       f'peak={peak:.1f}GB', flush=True)
                 del pv_val, pv_te, met, extra; gc.collect()
         del tr, va, te; gc.collect()
-    pd.DataFrame(RUNS).to_csv(runs_csv, index=False)
 
 # ---------- PART 3 ----------
 if P4_MODE in ('all', 'part3'):
-    print('\n########## PART 3: cross-variant analysis ##########', flush=True)
-    # load run records (memory or csv)
-    if not RUNS and (LA / 'part2_runs.csv').exists():
-        RUNS = pd.read_csv(LA / 'part2_runs.csv').to_dict('records')
+    log('########## PART 3: cross-variant analysis ##########')
+    # regenerate combined depth-curve figures from whatever part1 CSVs exist
+    # (covers split-instance runs where both models' data arrive via mirror)
+    for tag in P4_DATASETS:
+        plot_depth_curves(tag)
+    # per-model runs csvs are the persisted source of truth (parallel-safe);
+    # fall back to in-memory RUNS only if no csvs exist yet
+    rfiles = sorted(LA.glob('*/*/part2_runs.csv'))
+    legacy = LA / 'part2_runs.csv'
+    if legacy.exists():
+        rfiles.append(legacy)
+    if rfiles:
+        RUNS = pd.concat([pd.read_csv(f) for f in rfiles],
+                         ignore_index=True).to_dict('records')
     rdf = pd.DataFrame(RUNS)
     if rdf.empty:
         print('No fine-tune runs found — run part2 first.', flush=True)
@@ -805,7 +889,9 @@ if P4_MODE in ('all', 'part3'):
                     'val_wf1', 'train_min', 'peak_gb', 'k_used']].copy()
         print('\n===== Fine-tune summary (test) =====')
         print(summ.to_string(index=False))
-        summ.to_csv(LA / 'part3_summary.csv', index=False)
+        p = LA / 'part3_summary.csv'
+        summ.to_csv(p, index=False)
+        persist(p)
 
         # per-dataset summary figure
         for tag in P4_DATASETS:
@@ -819,8 +905,10 @@ if P4_MODE in ('all', 'part3'):
             ax.set_ylabel('Test wF1'); ax.set_title(f'{tag}: wF1 by variant/model')
             ax.grid(alpha=0.3, axis='y'); ax.legend(fontsize=8)
             fig.tight_layout()
-            fig.savefig(LA / tag / 'part3_wf1_summary.png', dpi=150)
+            fp = LA / tag / 'part3_wf1_summary.png'
+            fig.savefig(fp, dpi=150)
             plt.close(fig)
+            persist(fp)
 
         # learned WLP layer-weight bar plots
         wcols = [c for c in rdf.columns if c.startswith('w_') and c != 'w_']
@@ -833,7 +921,9 @@ if P4_MODE in ('all', 'part3'):
                                           layer=int(c.split('_')[1]), weight=r[c]))
             if wrows:
                 wdf = pd.DataFrame(wrows)
-                wdf.to_csv(LA / 'part3_wlp_weights.csv', index=False)
+                wp = LA / 'part3_wlp_weights.csv'
+                wdf.to_csv(wp, index=False)
+                persist(wp)
                 for (tag, mk), g in wdf.groupby(['dataset', 'model']):
                     g = g.sort_values('layer')
                     fig, ax = plt.subplots(figsize=(7, 4))
@@ -841,15 +931,17 @@ if P4_MODE in ('all', 'part3'):
                     ax.set_title(f'{tag}/{mk} WLP learned layer weights')
                     ax.set_ylabel('softmax weight'); ax.grid(alpha=0.3, axis='y')
                     fig.tight_layout()
-                    fig.savefig(LA / tag / mk / 'part3_wlp_weights.png', dpi=150)
+                    fp = LA / tag / mk / 'part3_wlp_weights.png'
+                    fig.savefig(fp, dpi=150)
                     plt.close(fig)
+                    persist(fp)
 
         # ---- confusion-pair fix check ----
         print('\n===== Confusion-pair transitions (test, vs final_layer) =====')
         crows = []
         for tag in P4_DATASETS:
             classes = DATASETS[tag]
-            for mk in P4_MODELS:
+            for mk in ['base', 'large']:
                 mdir = LA / tag / mk
                 fbase = mdir / 'preds_final_layer_test.csv'
                 if not fbase.exists():
@@ -871,8 +963,9 @@ if P4_MODE in ('all', 'part3'):
                         print(f'  {tag}/{mk}/{variant:24s} {a}->{b}: '
                               f'{nb} -> {nv} (delta {nv-nb:+d})', flush=True)
         if crows:
-            pd.DataFrame(crows).to_csv(LA / 'part3_confusion_deltas.csv',
-                                       index=False)
+            cp = LA / 'part3_confusion_deltas.csv'
+            pd.DataFrame(crows).to_csv(cp, index=False)
+            persist(cp)
 
         # ---- ensembles ----
         print('\n===== Ensembles (prob averaging, alpha tuned on val) =====')
@@ -908,7 +1001,7 @@ if P4_MODE in ('all', 'part3'):
             classes = DATASETS[tag]
             l2i = {c: i for i, c in enumerate(classes)}
             # (a) within-backbone: final_layer + truncated_mid_upper
-            for mk in P4_MODELS:
+            for mk in ['base', 'large']:
                 mdir = LA / tag / mk
                 bv = load_probs(mdir, 'final_layer', 'val')
                 bt = load_probs(mdir, 'final_layer', 'test')
@@ -949,26 +1042,27 @@ if P4_MODE in ('all', 'part3'):
                     print(f'  {tag} {mk} 3-way equal     val_wF1='
                           f'{f1_score(yv, pv3, average="weighted"):.4f} -> test wF1='
                           f'{f1_score(yt, pt3, average="weighted"):.4f}', flush=True)
-            # (b) cross-backbone: base WLP + large WLP
-            if 'base' in P4_MODELS and 'large' in P4_MODELS:
-                bv = load_probs(LA / tag / 'base', 'weighted_layer_pooling', 'val')
-                bt = load_probs(LA / tag / 'base', 'weighted_layer_pooling', 'test')
-                lv = load_probs(LA / tag / 'large', 'weighted_layer_pooling', 'val')
-                lt = load_probs(LA / tag / 'large', 'weighted_layer_pooling', 'test')
-                if all([bv, bt, lv, lt]):
-                    ids_v = bv[0].index; ids_t = bt[0].index
-                    yv = bv[1].map(l2i).values; yt = bt[1].map(l2i).values
-                    a, wv, wt, ac, mf = eval_ens(
-                        prob_matrix(bv, classes, ids_v), prob_matrix(lv, classes, ids_v), yv,
-                        prob_matrix(bt, classes, ids_t), prob_matrix(lt, classes, ids_t), yt)
-                    erows.append(dict(dataset=tag, ensemble='baseWLP+largeWLP',
-                                      alpha=round(a, 2), val_wf1=round(wv, 4),
-                                      test_acc=round(ac, 4), test_wf1=round(wt, 4),
-                                      test_macroF1=round(mf, 4)))
-                    print(f'  {tag} baseWLP+largeWLP  a={a:.1f} '
-                          f'val_wF1={wv:.4f} -> test wF1={wt:.4f} acc={ac:.4f}', flush=True)
+            # (b) cross-backbone: base WLP + large WLP (guarded by file existence)
+            bv = load_probs(LA / tag / 'base', 'weighted_layer_pooling', 'val')
+            bt = load_probs(LA / tag / 'base', 'weighted_layer_pooling', 'test')
+            lv = load_probs(LA / tag / 'large', 'weighted_layer_pooling', 'val')
+            lt = load_probs(LA / tag / 'large', 'weighted_layer_pooling', 'test')
+            if all([bv, bt, lv, lt]):
+                ids_v = bv[0].index; ids_t = bt[0].index
+                yv = bv[1].map(l2i).values; yt = bt[1].map(l2i).values
+                a, wv, wt, ac, mf = eval_ens(
+                    prob_matrix(bv, classes, ids_v), prob_matrix(lv, classes, ids_v), yv,
+                    prob_matrix(bt, classes, ids_t), prob_matrix(lt, classes, ids_t), yt)
+                erows.append(dict(dataset=tag, ensemble='baseWLP+largeWLP',
+                                  alpha=round(a, 2), val_wf1=round(wv, 4),
+                                  test_acc=round(ac, 4), test_wf1=round(wt, 4),
+                                  test_macroF1=round(mf, 4)))
+                print(f'  {tag} baseWLP+largeWLP  a={a:.1f} '
+                      f'val_wF1={wv:.4f} -> test wF1={wt:.4f} acc={ac:.4f}', flush=True)
         if erows:
-            pd.DataFrame(erows).to_csv(LA / 'part3_ensembles.csv', index=False)
+            ep = LA / 'part3_ensembles.csv'
+            pd.DataFrame(erows).to_csv(ep, index=False)
+            persist(ep)
 
 print('\n================ PHASE 4 COMPLETE ================', flush=True)
 print(f'Artifacts under {LA}', flush=True)
