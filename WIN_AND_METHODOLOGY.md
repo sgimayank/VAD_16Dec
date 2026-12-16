@@ -1,9 +1,9 @@
 # Win_VAD_16Dec — Emotion Recognition in Conversation (ERC)
 
 Text-only ERC on **IEMOCAP** (6-class) and **MELD** (7-class) using
-RoBERTa-family encoders. All experiments run on Google Colab T4;
-code lives in this repo, artifacts are mirrored to Google Drive and
-archived locally under `win_victory/`.
+RoBERTa-family encoders plus a Qwen2.5-7B causal-LLM arm. Experiments run
+on Colab T4/L4/A100; code lives in this repo, artifacts are mirrored to
+Google Drive and archived locally under `win_victory/`.
 
 ---
 
@@ -99,6 +99,34 @@ washed out by MLM-specialized top layers)?
 **T4-safe everywhere**: fp16, bs=8 × accum=4, encoder lr=2e-5 /
 head lr=1e-4, max 6 epochs, patience=2.
 
+### Phase 6 — Context ERC v2 (WLP + delta + R-Drop + scaling)
+`phase6_context_erc.py` — MELD complete; IEMOCAP pending. See
+`RESULTS.md` for the table and verdict (scale+R-Drop+ensemble win;
+WLP+delta hurt on base).
+
+### Phase 7 — Clean context ERC + MLM verbalizer (in flight)
+`phase7_erc.py` — drops the WLP+delta head (confound flagged by advisor:
+it lost −0.013 wF1 on base). Two heads behind `P7_HEAD`:
+
+- `clean`: cls+target span pooling → MLP head with **multi-sample
+  dropout** (5 branches); R-Drop α=1.0.
+- `verbalizer`: cloze suffix `Overall, {speaker} feels <mask>.` →
+  pretrained `lm_head` logits averaged over single-token verbalizer sets.
+  Phase-4-motivated: align ERC with MLM-specialized top layers instead
+  of bypassing them.
+
+IEMOCAP uses **session-disjoint** Train=S1–3 / Val=S4 / Test=S5 with
+`[SELF]`/`[OTHER]` tags (fixes Phase-5 val leakage). `P7_SEED` enables
+parallel multi-seed runs (non-42 seeds get `_s<N>` filename suffixes).
+
+### Phase 8 — 7B causal LLM ERC (in flight, A100)
+`phase8_llm_erc.py` — Qwen2.5-7B-Instruct with QLoRA-NF4 or BF16-LoRA
+(`USE_4BIT`). Classification-by-verbalizer: single forward pass, first-
+token logits over distinct label-token ids — no generation. Completion-
+only causal-LM loss. Context parity k=4/k=2; neutral prompts. MELD
+speaker-anonymization contamination control (named vs Speaker_N test
+inference). Temperature-scaled cross-arch ensemble with Phase-7 preds.
+
 ---
 
 ## Reproduce
@@ -108,6 +136,7 @@ Colab T4 → clone repo → mount Drive → python phase<N>_<name>.py
 ```
 
 Per-script env knobs: `P5_DATASETS`, `P5_RUNS`, `P5_DEBERTA`,
-`P4_MODELS`, `P4_MODE`. Artifacts → `/content/outputs/...` with live
-mirror to `MyDrive/p<N>_artifacts/`; crash → new instance, mount Drive,
-re-run — skip-if-done resumes.
+`P4_MODELS`, `P4_MODE`, `P7_HEAD`/`P7_SEED`/`P7_DATASETS`,
+`P8_DATASETS`/`USE_4BIT`/`P8_IEMO_LINK`. Artifacts → `/content/outputs/...`
+with live mirror to `MyDrive/p<N>_artifacts/`; crash → new instance,
+mount Drive, re-run — skip-if-done resumes.
