@@ -100,8 +100,13 @@ P7_HEAD = os.environ.get('P7_HEAD', 'clean')          # clean|verbalizer|both
 P7_DATASETS = [d.strip() for d in os.environ.get('P7_DATASETS', 'meld,iemocap').split(',') if d.strip()]
 P7_MODEL = os.environ.get('P7_MODEL', 'roberta-large')
 P7_SPK = os.environ.get('P7_SPK', 'auto')             # auto|names|relative
+P7_LC = os.environ.get('P7_LAYER_CONCAT', '0') in ('1', 'true', 'True')   # arm 7c
+P7_CW = os.environ.get('P7_CW', 'none')               # arm 7d: none|invsqrt|invfreq
 assert P7_HEAD in ('clean', 'verbalizer', 'both')
 assert P7_SPK in ('auto', 'names', 'relative')
+assert P7_CW in ('none', 'invsqrt', 'invfreq')
+if P7_LC and P7_HEAD != 'clean':
+    print('[warn] P7_LAYER_CONCAT only applies to the clean head', flush=True)
 
 MAX_LEN = 384
 PAST_K, FUT_K = 4, 2
@@ -501,8 +506,13 @@ def mean_pool(h, m):
     return (h * m).sum(1) / m.sum(1).clamp(min=1.0)
 
 class CleanModel(nn.Module):
-    """cls+target span pooling + multi-sample dropout head."""
-    def __init__(self, model_name, ncls, msd=MSD_K):
+    """cls+target span pooling + multi-sample dropout head.
+
+    layer_concat=True (arm 7c): instead of last-layer CLS only, concat the
+    CLS vectors of the LAST 4 hidden layers (tvconcat transplant — layer
+    diversity as input features rather than mixed/selected). Target-span
+    pooling stays on the last layer so only one variable changes."""
+    def __init__(self, model_name, ncls, msd=MSD_K, layer_concat=False):
         super().__init__()
         try:
             self.encoder = AutoModel.from_pretrained(model_name,
@@ -510,13 +520,23 @@ class CleanModel(nn.Module):
         except Exception:
             self.encoder = AutoModel.from_pretrained(model_name)
         D = self.encoder.config.hidden_size
-        self.trunk = nn.Sequential(nn.Linear(2 * D, 256), nn.LayerNorm(256), nn.GELU())
+        self.layer_concat = layer_concat
+        in_dim = (4 * D + D) if layer_concat else (2 * D)
+        self.trunk = nn.Sequential(nn.Linear(in_dim, 256), nn.LayerNorm(256), nn.GELU())
         self.drop = nn.Dropout(0.3)
         self.cls = nn.Linear(256, ncls)
         self.msd = msd
     def forward(self, ids, mask, tmask, smask, omask):
-        H = self.encoder(input_ids=ids, attention_mask=mask).last_hidden_state
-        z = torch.cat([H[:, 0], mean_pool(H, tmask)], -1)
+        if self.layer_concat:
+            out = self.encoder(input_ids=ids, attention_mask=mask,
+                               output_hidden_states=True)
+            H = out.last_hidden_state
+            cls_cat = torch.cat([out.hidden_states[-k][:, 0]
+                                 for k in (4, 3, 2, 1)], -1)   # last 4 layers
+            z = torch.cat([cls_cat, mean_pool(H, tmask)], -1)
+        else:
+            H = self.encoder(input_ids=ids, attention_mask=mask).last_hidden_state
+            z = torch.cat([H[:, 0], mean_pool(H, tmask)], -1)
         h = self.trunk(z)
         if self.training and self.msd > 1:
             logits = torch.stack([self.cls(self.drop(h))
@@ -580,9 +600,15 @@ def make_verbalizer_rows(clean_rows, split_df, tok, lab_fn):
     return out
 
 def run_label(head, model_name):
-    """seed-aware run name: default seed 42 keeps legacy filenames so existing
-    artifacts remain valid; other seeds get a _s<N> suffix."""
+    """seed/variant-aware run name: default seed 42 + plain arch keeps legacy
+    filenames so existing artifacts stay valid; variants and other seeds get
+    suffixes."""
     base = f'{head}_{"large" if "large" in model_name else "base"}'
+    if head == 'clean':
+        if P7_LC:
+            base += '_lc'
+        if P7_CW != 'none':
+            base += '_cw'
     return base if SEED == 42 else f'{base}_s{SEED}'
 
 # ---------------- optimizer ----------------
@@ -640,7 +666,7 @@ def run_finetune(tag, head, model_name, tr, va, te, samples, classes, l2i,
         torch.cuda.manual_seed_all(SEED)
     tok = AutoTokenizer.from_pretrained(model_name)
     if head == 'clean':
-        model = CleanModel(model_name, ncls).to(DEVICE)
+        model = CleanModel(model_name, ncls, layer_concat=P7_LC).to(DEVICE)
         model._model_name = model_name
         head_params = list(model.trunk.parameters()) + list(model.cls.parameters())
     else:
@@ -680,7 +706,15 @@ def run_finetune(tag, head, model_name, tr, va, te, samples, classes, l2i,
     sched = get_linear_schedule_with_warmup(opt, int(WARMUP_FRAC * total_steps),
                                             total_steps)
     scaler = torch.amp.GradScaler('cuda', enabled=(DEVICE == 'cuda'))
-    ce = nn.CrossEntropyLoss()
+    ce_w = None
+    if P7_CW != 'none':
+        freq = tr.true_label.value_counts().reindex(classes).values.astype(np.float64)
+        inv = (1.0 / np.sqrt(freq)) if P7_CW == 'invsqrt' else (1.0 / freq)
+        inv = inv / inv.mean()                     # normalise to mean 1.0
+        ce_w = torch.tensor(inv, dtype=torch.float32, device=DEVICE)
+        log(f'  [{tag}/{head}] class weights ({P7_CW}): '
+            f'{ {c: round(float(w), 3) for c, w in zip(classes, inv)} }')
+    ce = nn.CrossEntropyLoss(weight=ce_w)
     amp_dtype = torch.float16
     is_verb = (head == 'verbalizer')
 
