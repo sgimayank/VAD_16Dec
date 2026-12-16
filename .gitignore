@@ -3,3 +3,6 @@ win_victory/
 __pycache__/
 *.pyc
 win_victory_results.ipynb
+
+# Windows folder artifact
+desktop.ini
