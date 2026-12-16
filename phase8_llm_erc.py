@@ -649,7 +649,7 @@ def run_qlora(tag, tr, va, te, prompts, classes, first_ids, ctx_map, spk_mode):
         cnt = np.array([np.sum(ytr == c) for c in classes], dtype=np.float64)
         w = 1.0 / np.sqrt(cnt) if P8_CW == 'invsqrt' else 1.0 / cnt
         w = w / w.mean()
-        cw_vec = torch.tensor(w, dtype=torch.float32)
+        cw_vec = torch.tensor(w, dtype=torch.float32, device=DEVICE)
         log(f'  [{tag}] class weights ({P8_CW}): ' +
             ', '.join(f'{c}={wi:.2f}' for c, wi in zip(classes, w)))
     enc_cache = {}
