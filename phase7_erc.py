@@ -49,7 +49,7 @@ hf_logging.set_verbosity_error()
 warnings.filterwarnings('ignore')
 
 # ---------------- config ----------------
-SEED = 42
+SEED = int(os.environ.get('P7_SEED', '42'))
 DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
 print('Device:', DEVICE, '|',
       torch.cuda.get_device_name(0) if DEVICE == 'cuda' else '', flush=True)
@@ -579,6 +579,12 @@ def make_verbalizer_rows(clean_rows, split_df, tok, lab_fn):
         out.append((ext, z, z, z, mpos))
     return out
 
+def run_label(head, model_name):
+    """seed-aware run name: default seed 42 keeps legacy filenames so existing
+    artifacts remain valid; other seeds get a _s<N> suffix."""
+    base = f'{head}_{"large" if "large" in model_name else "base"}'
+    return base if SEED == 42 else f'{base}_s{SEED}'
+
 # ---------------- optimizer ----------------
 def find_layer_list(model, max_depth=5):
     seen = set()
@@ -739,7 +745,7 @@ def run_finetune(tag, head, model_name, tr, va, te, samples, classes, l2i,
                         is_verb=is_verb)
     pv_te = predict_df(model, samples['test'], te, classes, l2i, EVAL_BS, tok,
                        is_verb=is_verb)
-    run_name = f'{head}_{"large" if "large" in model_name else "base"}'
+    run_name = run_label(head, model_name)
     ckpt = P7 / tag / f'ckpt_{run_name}.pt'
     torch.save({'head': head, 'model': model_name, 'classes': classes,
                 'state': {k: v.cpu() for k, v in model.state_dict().items()}}, ckpt)
@@ -897,7 +903,7 @@ def main():
         run_names = []
         for head in sorted(heads):
             samples = get_samples(tag, tok0, splits, ctx_map, spk_mode, head)
-            run_name = f'{head}_{"large" if "large" in P7_MODEL else "base"}'
+            run_name = run_label(head, P7_MODEL)
             preds_exist = all((P7 / tag / f'preds_{run_name}_{s}.csv').exists()
                               for s in ['val', 'test'])
             if preds_exist:
