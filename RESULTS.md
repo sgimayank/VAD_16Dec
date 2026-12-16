@@ -237,7 +237,7 @@ multi-seed; Drive-free, skip-if-done, mirror auto).
 - Runs: clean seed42 on T4; verbalizer seed42 on L4; clean seeds 100/2024
   queued on spare L4 (seed-aware filenames `*_s<N>`; seed42 keeps legacy).
 
-## Phase 8 — Qwen2.5-7B causal LLM ERC — IN FLIGHT
+## Phase 8 — Qwen2.5-7B causal LLM ERC — BASELINE COMPLETE (A100, BF16-LoRA)
 
 Script: `phase8_llm_erc.py` (A100 instance; USE_4BIT=0 → BF16-LoRA,
 1 → 4-bit QLoRA).
@@ -259,6 +259,54 @@ Script: `phase8_llm_erc.py` (A100 instance; USE_4BIT=0 → BF16-LoRA,
   error diagnostics (happy→excited, frustrated→angry, fear/disgust recall).
 - LoRA r=16/α=32 all projections; cosine lr=1.5e-4; paged_adamw_8bit or
   fused AdamW; left-padded inference (RoPE-exact).
+
+### Phase-8 baseline results (single seed 42, 2026-12-16 A100 run)
+
+| dataset | acc | wF1 | macroF1 | val wF1 | train |
+|---|---|---|---|---|---|
+| MELD test | 0.6609 | **0.6650** | **0.5209** | 0.6795 (best ep1, early-stop ep3) | 42 min |
+| IEMOCAP test (S5) | 0.6917 | **0.6912** | **0.6816** | 0.5996 (best ep3) | 33 min |
+
+vs references: MELD InstructERC-LLaMA2-7B 0.6915 · ours P6 ensemble
+0.6589 · IEMOCAP InstructERC 0.7139 · ours P1 baseline 0.5515.
+
+- **Contamination control (executed)**: MELD test wF1 named 0.6650 vs
+  anonymized 0.6679 (Δ = −0.003) — the model does NOT rely on real
+  character names. One control, not a full contamination analysis.
+- **macroF1 jumps**: MELD 0.5209 (vs 0.4990 P6 ensemble) and IEMOCAP
+  0.6816 are the best macro scores of the project — yet rare-class
+  recall still collapses (MELD fear 32.0%, disgust 14.7%).
+- **KEY SCIENTIFIC OBSERVATION**: the 7B LLM reproduces the EXACT error
+  structure of the encoders — MELD non-neutral→neutral collapse
+  (12.6%), fear/disgust near-zero recall; IEMOCAP happy↔excited (25.2%/
+  18.4%) and frustrated↔angry (16.8%/16.5%) symmetric confusions.
+  Identical error signatures across architectures ~20× apart in size is
+  strong evidence the residual errors are DATA-INTRINSIC (label overlap/
+  noise), not capacity- or architecture-limited. Supports the
+  redundancy thesis.
+- **Honest caveats**: (a) IEMOCAP val (S4, 0.5996) vs test (S5, 0.6912)
+  is a 9-point inversion — S4 is a harder/different distribution than
+  S5; model selection is still sound but the gap must be reported.
+  (b) ~2.5 pts below InstructERC on both datasets — but they use
+  multi-task auxiliaries + retrieval + non-identical protocols.
+  (c) IEMOCAP ep4 train loss collapsed to 0.0105 (near-memorization) —
+  LLM arm overfits fast on the smaller train set; motivates 8b.
+- Non-fatal `expandable_segments` allocator warnings on IEMOCAP were
+  fragmentation under variable-length batches surfacing at epoch-end
+  validation (no leak — verified); fixed in ec8714f via pre-validation
+  empty_cache.
+
+### Phase 8b — IN FLIGHT preparation (implemented in ec8714f)
+
+`P8_RDROP=1`: R-Drop symmetric-KL consistency regularization on
+answer-token distributions (two forwards; memory-safe answer-position
+selection frees the (B,L,V) logits immediately). `P8_CW=invsqrt`:
+per-example class-weighted CE, weighted-mean normalized. Hypothesis:
+both attack the observed overfitting + rare-class collapse directly;
+transplants validated on encoders (R-Drop) and DiGemo campaign
+(invsqrt, +2.12 macroF1 5-seed replicated). Run naming now variant-aware
+(qwen25_7b_rd_cw) — hardcoded naming would have silently skipped any
+second run.
 
 ## External landscape analysis (for paper framing)
 
