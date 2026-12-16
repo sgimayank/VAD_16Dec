@@ -841,7 +841,8 @@ def run_crf(tag, classes, tr, va, te, best_run, samples_map, tok, mdir):
     gru.eval(); emit.eval(); crf.eval()
     rows = []
     te_sorted = te.reset_index(drop=True)
-    for (Xg, _), grp in zip(te_groups, te_sorted.groupby('dlg_id', sort=False)):
+    for (Xg, _), (_, grp) in zip(te_groups,
+                                 te_sorted.groupby('dlg_id', sort=False)):
         X = torch.tensor(Xg[None], device=DEVICE)
         mask = torch.ones(1, len(Xg), dtype=torch.uint8, device=DEVICE)
         o, _ = gru(X); em = emit(o)
