@@ -183,6 +183,9 @@ def get_iemocap_tar():
             log(f'using Drive tar: {c}')
             return c
     url = os.environ.get('P7_IEMO_URL')
+    if url and not url.startswith('http'):
+        log(f'[iemocap] P7_IEMO_URL looks unset/invalid ({url[:30]}...) — ignoring')
+        url = None
     if url:
         dest = Path('/content/iemocap_text_audio.tar.gz')
         log(f'downloading IEMOCAP tar from P7_IEMO_URL ...')
@@ -956,6 +959,11 @@ def main():
                 tr, va, te, ctx_map = load_iemocap()
             except SystemExit as e:
                 log(f'[iemocap] SKIPPED: {e}')
+                continue
+            except Exception as e:
+                log(f'[iemocap] SKIPPED after load failure ({type(e).__name__}: {e}) '
+                    f'— fix tar access and re-run; completed datasets are unaffected '
+                    f'and will be skipped on re-run')
                 continue
             spk_mode = 'relative' if P7_SPK == 'auto' else P7_SPK
         elif ds == 'meld':
