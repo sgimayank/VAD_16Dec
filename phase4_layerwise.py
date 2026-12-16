@@ -322,14 +322,28 @@ def head_params(model):
         ps += list(model.mix_ln.parameters()) + [model.w, model.gamma]
     return ps
 
+def enc_layers(enc):
+    """transformers>=5 renamed RobertaModel.layer -> layers; support both."""
+    return enc.layer if hasattr(enc, 'layer') else enc.layers
+
+def set_enc_layers(enc, layers):
+    if hasattr(enc, 'layer'):
+        enc.layer = layers
+    else:
+        enc.layers = layers
+
 def build_optimizer(model, lr_enc, llrd):
     enc = model.encoder
     hp = head_params(model)
     if llrd:
-        L = len(enc.layer)
-        groups = [{'params': list(enc.embeddings.parameters()),
-                   'lr': lr_enc * (llrd ** L)}]
-        for i, layer in enumerate(enc.layer):
+        layers = enc_layers(enc)
+        L = len(layers)
+        groups = []
+        emb_mod = getattr(enc, 'embeddings', None)
+        if emb_mod is not None:
+            groups.append({'params': list(emb_mod.parameters()),
+                           'lr': lr_enc * (llrd ** L)})
+        for i, layer in enumerate(layers):
             groups.append({'params': list(layer.parameters()),
                            'lr': lr_enc * (llrd ** (L - 1 - i))})
         used = {id(p) for g in groups for p in g['params']}
@@ -575,7 +589,11 @@ def train_finetune(tr, va, te, classes, tag, model_key, variant, k_best):
         model = FTModel(spec['hf'], ncls).to(DEVICE)
         if variant == 'truncated_mid_upper':
             k = k_best or spec['default_k']
-            model.encoder.layer = model.encoder.layer[:k]
+            set_enc_layers(model.encoder, enc_layers(model.encoder)[:k])
+            try:
+                model.encoder.config.num_hidden_layers = k
+            except Exception:
+                pass
             print(f'  [{tag}/{model_key}/{variant}] truncated to {k} layers', flush=True)
     if spec['llrd'] and DEVICE == 'cuda':
         try:
