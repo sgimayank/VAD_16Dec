@@ -387,6 +387,42 @@ undertraining signal, not pursued for consistency).
 - Post-hoc temperature+prior calibration adds ~+0.3–0.5 macroF1 on
   both datasets (adj rows in per-dataset summaries).
 
+## MLM-verbalizer head — MELD COMPLETE (2026-12-16, single seed 42)
+
+First test of the hypothesis that ERC should use the pretrained MLM
+head (the model's native output layer) instead of a randomly
+initialized classifier: roberta-large as a masked-LM verbalizer,
+emotion predicted from the distribution over class-name tokens at a
+<mask> position. Same data, same context assembly, same training
+recipe as clean-large.
+
+### MELD test
+
+| model | acc | wF1 | macroF1 |
+|---|---|---|---|
+| **verbalizer_large** | **0.6674** | **0.6653** | 0.5098 |
+| clean-large 3-seed mean | 0.6634±.0014 | 0.6597±.0042 | 0.5058±.0085 |
+| Phase-6 ensemble | 0.6632 | 0.6589 | 0.4990 |
+| Qwen2.5-7B LoRA baseline | 0.6609 | 0.6650 | **0.5209** |
+| verbalizer+adj_wf1 (posthoc, val-tuned T/tau) | 0.6640 | 0.6677 | 0.5226 |
+
+- Single-seed (42) result, artifacts in the standard mirror layout.
+  Seed replication REQUIRED before publication claims — treat as an
+  existence proof, not a mean.
+- **The 355M encoder with its native MLM head matches/exceeds the 7B
+  LLM on wF1 and accuracy** — strongest evidence yet for the project's
+  central claim: capacity is not the bottleneck in text-only ERC.
+  Qwen retains a macroF1 edge (0.521 vs 0.510) — honest reporting.
+- Training dynamics support the pretraining-reuse hypothesis: epoch-1
+  val wF1 0.6563 vs clean head's 0.6041-0.6303 — the verbalizer starts
+  from a much better place because the output layer is already
+  calibrated by MLM pretraining.
+- Val-test note: verbalizer val_wF1 (0.6745) is LOWER than clean-large
+  (0.69+) yet test is higher — another instance of MELD val/test split
+  instability; reinforces the need for multi-seed evaluation.
+- IEMOCAP leg pending (instance lacked tar access at launch; recovery
+  pass uses Drive auto-detect + skip logic, MELD leg instant-skips).
+
 ## Phase 9 — context diagnostics COMPLETE (2026-12-16, seed-42 ckpts)
 
 Inference-only probes: test inputs rebuilt with controlled corruptions,
