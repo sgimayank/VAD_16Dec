@@ -449,6 +449,67 @@ single numbers, own protocol; see external-SOTA section for the
 comparability caveats. Our IEMOCAP ensemble (0.7023) approaches their
 7B number with a fraction of their pipeline complexity.
 
+## Variant arms 7c/7d/combo COMPLETE — both datasets (2026-12-16, all seed 42)
+
+Tests of layer-diversity (7c: 4-layer CLS concat) and class weighting
+(7d: invsqrt CE), plus their combination. All comparisons are SAME-SEED
+(seed 42) against clean-large, which reduces but does not eliminate
+noise — replication required before publication claims.
+
+### MELD test wF1 (clean seed-42 reference: 0.6559; 3-seed mean 0.6597)
+
+| arm | acc | wF1 | macroF1 | delta vs clean mean |
+|---|---|---|---|---|
+| 7c layer-concat | 0.6590 | 0.6580 | 0.5090 | -0.002 |
+| 7d invsqrt CW | 0.6648 | 0.6657 | 0.5166 | +0.006 |
+| **combo lc+cw** | **0.6736** | **0.6753** | **0.5260** | **+0.016** |
+
+**combo is the best single-model MELD result in the project** — ahead
+of the 7B 8b max arm (0.6681) and even the cross-architecture ensemble
+(0.6708), at 355M params and minutes of training. +0.016 over the clean
+mean is ~4x the seed std — but it is one seed and the best of several
+arms (multiple-comparison inflation possible). REPLICATION ACROSS 3
+SEEDS IS NOW THE TOP-PRIORITY EXPERIMENT.
+
+### IEMOCAP test wF1 (clean 3-seed mean: 0.6810)
+
+| arm | acc | wF1 | macroF1 | delta vs clean mean |
+|---|---|---|---|---|
+| 7c layer-concat | 0.6850 | 0.6863 | 0.6727 | +0.005 |
+| 7d invsqrt CW | 0.6652 | 0.6664 | 0.6529 | -0.015 |
+| combo lc+cw | 0.6776 | 0.6791 | 0.6673 | -0.002 |
+
+### The interaction is dataset-dependent — consistent with the unifying story
+
+- Class weighting HELPS MELD (+0.006 alone, synergy in combo) — MELD
+  has extreme imbalance and rare-class collapse; reweighting rescues
+  macroF1 (0.5166/0.5260 vs 0.5058 clean).
+- Class weighting HURTS IEMOCAP badly (-0.015) — classes are roughly
+  balanced there; distorting the loss inflates happy/excited confusion.
+  And note Qwen-8b on IEMOCAP showed the same null/negative pattern.
+- Layer-concat is the reverse: no effect on MELD, small gain on
+  IEMOCAP (+0.005) — consistent with Phase-9: IEMOCAP profits from
+  richer contextual representation (layer diversity), MELD does not
+  need it. The Phase-4 null ('layer choice does not matter') is thus
+  refined, not overturned: layer diversity matters only where
+  contextual inference is the bottleneck, and even there only mildly.
+- Combo on IEMOCAP: the two effects roughly cancel (+0.005 -0.015 ~=
+  -0.002 net) — near-additive interference.
+
+### Provenance note — unintentional verbalizer replication
+
+The verbalizer IEMOCAP artifacts in Drive are the L4 retrain, NOT the
+T4 original: the recovery pass started before the T4 leg finished
+mirroring (race condition), found no artifacts, and validly retrained
+same-seed same-config. The overwrite is harmless scientifically — it
+is an unintentional fixed-seed replication measuring pure run-to-run
+nondeterminism: T4 test wF1 0.6792 vs L4 0.6768 (delta 0.0024, same
+seed!). Useful reproducibility evidence: even at fixed seed, hardware/
+nondeterminism noise is ~±0.002-3 on IEMOCAP. Val trajectories
+differed more (T4 peaked ep2 0.6031; L4 ep5 0.6170) — checkpoint
+selection is the dominant noise source. Drive version history retains
+the T4 files for ~30 days if ever needed.
+
 ## MLM-verbalizer head — MELD COMPLETE (2026-12-16, single seed 42)
 
 First test of the hypothesis that ERC should use the pretrained MLM
@@ -581,8 +642,10 @@ context. Control anchors reproduce training-time test numbers exactly
 | L4 #1 | clean-large 3-seed campaign | `final_three_seed_run_clean_large[_s100/_s2024]` | **COMPLETE** — MELD 0.6597±.0042 / IEMOCAP 0.6810±.0022 |
 | A100 | Phase-8b max arm | `qwen25_7b_rd_cw_r64` | **COMPLETE** — null differentiation result; ensembles 0.6708/0.7023 |
 | L4 #1 | Phase-9 context diagnostics | `phase9_diagnostics_*` | **COMPLETE** — MELD shallow / IEMOCAP deep dissociation |
-| T4 | verbalizer head | `verbalizer_large` | **COMPLETE** — MELD 0.6653 (matches 7B) / IEMOCAP 0.6792 (~parity w/ clean); asymmetry = key finding |
-| L4/T4 #2 | variant arms 7c/7d/combo | `clean_large_lc` / `clean_large_cw` / `clean_large_lc_cw` | MELD legs complete (7c: 0.6580); IEMOCAP legs await tar-URL recovery pass |
+| T4+L4 | verbalizer head | `verbalizer_large` | **COMPLETE** — MELD 0.6653 (matches 7B) / IEMOCAP 0.677-0.679 (parity); unintended replication measured |
+| L4 #2 | variant arms 7c/7d/combo | `clean_large_lc` / `clean_large_cw` / `clean_large_lc_cw` | **COMPLETE** both datasets — combo MELD 0.6753 = best single model in project; replication is top priority |
+
+**All launched experiments are now COMPLETE.** Remaining GPU work is replication-only (by priority): (1) combo lc+cw 3-seed both datasets; (2) verbalizer 3-seed MELD; (3) Phase-9 probes on a second seed; (4) optional Qwen+mean-of-3-seeds ensemble posthoc (no GPU needed).
 
 ## Operational incidents log (for KT — every failure encountered and its fix)
 
