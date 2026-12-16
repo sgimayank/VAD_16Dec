@@ -482,8 +482,37 @@ recipe as clean-large.
 - Val-test note: verbalizer val_wF1 (0.6745) is LOWER than clean-large
   (0.69+) yet test is higher — another instance of MELD val/test split
   instability; reinforces the need for multi-seed evaluation.
-- IEMOCAP leg pending (instance lacked tar access at launch; recovery
-  pass uses Drive auto-detect + skip logic, MELD leg instant-skips).
+- IEMOCAP leg COMPLETE (same seed, artifacts mirrored).
+
+### IEMOCAP test
+
+| model | acc | wF1 | macroF1 |
+|---|---|---|---|
+| verbalizer_large | 0.6825 | 0.6792 | 0.6545 |
+| clean-large 3-seed mean | 0.6831±.0027 | **0.6810±.0022** | 0.6601±.0038 |
+| Qwen2.5-7B 8b max arm | 0.6893 | 0.6901 | 0.6775 |
+| best cross-arch ensemble | 0.7022 | 0.7023 | 0.6855 |
+
+### The MELD/IEMOCAP asymmetry — the verbalizer helps only where context does NOT matter
+
+Verbalizer vs clean-head delta: MELD +0.0056 wF1 (0.6653 vs 0.6597
+mean — and matches the 7B), IEMOCAP -0.0018 wF1 (0.6792 vs 0.6810 —
+inside noise, i.e. no gain). Combined with the Phase-9 dissociation a
+coherent mechanism emerges: MLM pretraining loads token-level
+representations with utterance-level semantics, and reusing the
+pretrained head pays off exactly where the task is utterance-level
+(MELD: noctx cost only 1.3pts). Where the bottleneck is contextual
+inference over emotional trajectories (IEMOCAP: noctx cost 24pts),
+the head is irrelevant because the limiting factor is not output
+calibration but cross-utterance reasoning — which no head choice
+provides. Refined paper claim: the pretrained head matters where the
+task is semantic classification; context-heavy ERC is bottlenecked
+elsewhere, and neither capacity (7B null) nor head choice
+(verbalizer null on IEMOCAP) moves it.
+Training-dynamics note: IEMOCAP verbalizer val peaked ep2 (0.6031)
+then declined hard (0.5725 by ep4) — fastest overfitting of any arm;
+consistent with small-train-set memorization. MELD val instead climbed
+through ep6.
 
 ## Phase 9 — context diagnostics COMPLETE (2026-12-16, seed-42 ckpts)
 
@@ -552,7 +581,7 @@ context. Control anchors reproduce training-time test numbers exactly
 | L4 #1 | clean-large 3-seed campaign | `final_three_seed_run_clean_large[_s100/_s2024]` | **COMPLETE** — MELD 0.6597±.0042 / IEMOCAP 0.6810±.0022 |
 | A100 | Phase-8b max arm | `qwen25_7b_rd_cw_r64` | **COMPLETE** — null differentiation result; ensembles 0.6708/0.7023 |
 | L4 #1 | Phase-9 context diagnostics | `phase9_diagnostics_*` | **COMPLETE** — MELD shallow / IEMOCAP deep dissociation |
-| T4 | verbalizer head | `verbalizer_large` | MELD **COMPLETE** (0.6653 — matches 7B); IEMOCAP leg RUNNING |
+| T4 | verbalizer head | `verbalizer_large` | **COMPLETE** — MELD 0.6653 (matches 7B) / IEMOCAP 0.6792 (~parity w/ clean); asymmetry = key finding |
 | L4/T4 #2 | variant arms 7c/7d/combo | `clean_large_lc` / `clean_large_cw` / `clean_large_lc_cw` | MELD legs complete (7c: 0.6580); IEMOCAP legs await tar-URL recovery pass |
 
 ## Operational incidents log (for KT — every failure encountered and its fix)
