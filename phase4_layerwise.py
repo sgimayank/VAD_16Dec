@@ -322,21 +322,35 @@ def head_params(model):
         ps += list(model.mix_ln.parameters()) + [model.w, model.gamma]
     return ps
 
-def enc_layers(enc):
-    """transformers>=5 renamed RobertaModel.layer -> layers; support both."""
-    return enc.layer if hasattr(enc, 'layer') else enc.layers
-
-def set_enc_layers(enc, layers):
-    if hasattr(enc, 'layer'):
-        enc.layer = layers
-    else:
-        enc.layers = layers
+def find_layer_list(model, max_depth=5):
+    """Locate the transformer-layer ModuleList inside an AutoModel.
+    Robust to transformers v4/v5 internal renames (layer/layers/nesting).
+    Returns (parent_module, attr_name, ModuleList)."""
+    seen = set()
+    def walk(mod, depth):
+        if depth > max_depth or id(mod) in seen:
+            return None
+        seen.add(id(mod))
+        for attr in ('layer', 'layers'):
+            m = getattr(mod, attr, None)
+            if (isinstance(m, torch.nn.ModuleList) and len(m)
+                    and 'Layer' in type(m[0]).__name__):
+                return mod, attr, m
+        for ch in mod.children():
+            r = walk(ch, depth + 1)
+            if r is not None:
+                return r
+        return None
+    r = walk(model, 0)
+    if r is None:
+        raise AttributeError('could not locate transformer layer ModuleList')
+    return r
 
 def build_optimizer(model, lr_enc, llrd):
     enc = model.encoder
     hp = head_params(model)
     if llrd:
-        layers = enc_layers(enc)
+        _, _, layers = find_layer_list(enc)
         L = len(layers)
         groups = []
         emb_mod = getattr(enc, 'embeddings', None)
@@ -589,7 +603,8 @@ def train_finetune(tr, va, te, classes, tag, model_key, variant, k_best):
         model = FTModel(spec['hf'], ncls).to(DEVICE)
         if variant == 'truncated_mid_upper':
             k = k_best or spec['default_k']
-            set_enc_layers(model.encoder, enc_layers(model.encoder)[:k])
+            parent, attr, layers = find_layer_list(model.encoder)
+            setattr(parent, attr, layers[:k])
             try:
                 model.encoder.config.num_hidden_layers = k
             except Exception:
