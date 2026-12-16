@@ -409,6 +409,25 @@ def feature_names(spec):
     names += ['band_concat', 'mid_band']
     return names
 
+def kbest_from_csv(mdir, spec):
+    """Recompute k_best from a previously saved part1_probe_results.csv —
+    same rule as the in-memory path (mean val_wF1 across probes, non-final
+    probe layers only). Returns None if the csv is absent/incomplete."""
+    p = mdir / 'part1_probe_results.csv'
+    if not p.exists():
+        return None
+    df = pd.read_csv(p)
+    final_k = spec['n_layers']
+    cand = []
+    for fname in [f'L{k:02d}' for k in spec['probe_layers']]:
+        k = int(fname[1:])
+        if k == final_k:
+            continue
+        sub = df[df.feature == fname]
+        if len(sub) >= 2:
+            cand.append((float(sub.val_wf1.mean()), k))
+    return max(cand)[1] if cand else None
+
 def perclass_f1(y_true, y_pred, ncls):
     f1 = f1_score(y_true, y_pred, average=None, labels=list(range(ncls)),
                   zero_division=0)
@@ -695,6 +714,10 @@ if P4_MODE in ('all', 'part1'):
             spec = MODELS[mk]
             mdir = LA / tag / mk
             mdir.mkdir(parents=True, exist_ok=True)
+            if (mdir / 'part1_probe_results.csv').exists():
+                log(f'  [{tag}/{mk}] part1 results exist -> skipping '
+                    '(crash-resume)')
+                continue
             if mk not in tok_by_model:
                 tok_by_model[mk] = AutoTokenizer.from_pretrained(spec['hf'])
             tok = tok_by_model[mk]
@@ -829,12 +852,17 @@ if P4_MODE in ('all', 'part2'):
             mdir.mkdir(parents=True, exist_ok=True)
             runs_csv = mdir / 'part2_runs.csv'   # per dataset+model: parallel-safe
             kf = mdir / 'kbest.json'
-            k_best = (json.loads(kf.read_text())['k_best'] if kf.exists() else None)
+            k_best = (json.loads(kf.read_text())['k_best'] if kf.exists()
+                      else kbest_from_csv(mdir, spec))
             if k_best is None:
                 print(f'  [{tag}/{mk}] no kbest.json -> default k={spec["default_k"]}',
                       flush=True)
             for variant in ['final_layer', 'truncated_mid_upper',
                             'weighted_layer_pooling']:
+                if (mdir / f'preds_{variant}_test.csv').exists():
+                    log(f'  [{tag}/{mk}/{variant}] preds exist -> skipping '
+                        '(crash-resume)')
+                    continue
                 print(f'\n--- [{tag}/{mk}/{variant}] ---', flush=True)
                 met, tsec, peak, extra, pv_val, pv_te = train_finetune(
                     tr, va, te, classes, tag, mk, variant, k_best)
