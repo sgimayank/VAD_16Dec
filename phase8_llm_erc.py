@@ -132,6 +132,8 @@ P8_RDROP = os.environ.get('P8_RDROP', '0') in ('1', 'true', 'True')   # arm 8b: 
 P8_RDROP_ALPHA = float(os.environ.get('P8_RDROP_ALPHA', '1.0'))
 P8_CW = os.environ.get('P8_CW', 'none')      # arm 8b: none|invsqrt|invfreq class-weighted CE
 P8_PREFIX = os.environ.get('P8_PREFIX', '').strip('_')
+LORA_R = int(os.environ.get('P8_LORA_R', '16'))
+LORA_ALPHA = int(os.environ.get('P8_LORA_ALPHA', str(2 * LORA_R)))
 assert P8_CW in ('none', 'invsqrt', 'invfreq')
 
 def run_label():
@@ -564,7 +566,7 @@ def build_model():
     log(f'  attention: {attn} | mode: {"QLoRA-NF4" if USE_4BIT else "BF16-LoRA"}')
     if USE_4BIT:
         base = prepare_model_for_kbit_training(base)
-    lconf = LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05,
+    lconf = LoraConfig(r=LORA_R, lora_alpha=LORA_ALPHA, lora_dropout=0.05,
                        bias='none', task_type='CAUSAL_LM',
                        target_modules=['q_proj', 'k_proj', 'v_proj', 'o_proj',
                                        'gate_proj', 'up_proj', 'down_proj'])
@@ -913,7 +915,7 @@ def main():
     log(f'datasets={P8_DATASETS} model={P8_MODEL} spk={P8_SPK} '
         f'bs={BS}x{ACCUM} lr={LR} epochs={EPOCHS} past_k={PAST_K} fut_k={FUT_K} '
         f'mode={"QLoRA-NF4" if USE_4BIT else "BF16-LoRA"} run={RUN} '
-        f'rdrop={P8_RDROP}(a={P8_RDROP_ALPHA}) cw={P8_CW}')
+        f'rdrop={P8_RDROP}(a={P8_RDROP_ALPHA}) cw={P8_CW} lora=r{LORA_R}/a{LORA_ALPHA}')
     log('=' * 72)
 
     summary = []
