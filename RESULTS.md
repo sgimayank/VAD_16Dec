@@ -387,6 +387,68 @@ undertraining signal, not pursued for consistency).
 - Post-hoc temperature+prior calibration adds ~+0.3–0.5 macroF1 on
   both datasets (adj rows in per-dataset summaries).
 
+## Phase-8b differentiation arm COMPLETE (2026-12-16, single seed)
+
+Max arm: Qwen2.5-7B + R-Drop (alpha=1.0) + invsqrt class-weighted CE +
+LoRA r64/a128 + 6 epochs. Hypothesis was that stronger regularization
++ rare-class weighting + more adapter capacity would differentiate the
+LLM from the encoders. Run name `qwen25_7b_rd_cw_r64`.
+
+### Headline numbers (test)
+
+| dataset | metric | 8b max arm | 8a baseline | delta |
+|---|---|---|---|---|
+| MELD | wF1 | **0.6681** | 0.6650 | +0.003 |
+| MELD | acc | **0.6739** | 0.6609 | +0.013 |
+| MELD | macroF1 | 0.5109 | 0.5209 | −0.010 |
+| IEMOCAP | wF1 | 0.6901 | 0.6912 | −0.001 |
+| IEMOCAP | acc | 0.6893 | 0.6917 | −0.002 |
+| IEMOCAP | macroF1 | 0.6775 | 0.6816 | −0.004 |
+
+**Verdict: the differentiation arm is a null result.** wF1 moves +0.003
+on MELD and −0.001 on IEMOCAP — inside seed noise in both directions.
+Regularization, class weighting, and 4x adapter capacity buy nothing.
+Consistent with the data-intrinsic ceiling thesis.
+
+### Cross-architecture ensembles (val-selected blend weight) — best numbers in project
+
+| dataset | ensemble | wF1 | acc | macroF1 |
+|---|---|---|---|---|
+| MELD | qwen8b + enc_s100 @0.40 | **0.6708** | 0.6728 | 0.5134 |
+| IEMOCAP | qwen8b + enc_s100 @0.55 | **0.7023** | 0.7022 | 0.6855 |
+
+Error complementarity (why ensembling works), test sets:
+- MELD: both-correct=1518 qwen-only=241 enc-only=210 neither=641 —
+  near-symmetric; oracle union = 75.4% acc
+- IEMOCAP: both-correct=967 qwen-only=151 enc-only=146 neither=358 —
+  near-symmetric; oracle union = 77.9% acc
+
+Yet even the oracle ceiling of errors is bounded, and the ensemble
+gain over best-single is +0.003 (MELD) / +0.012 (IEMOCAP) at 20x
+compute — the ceiling barely moves. Honest framing: complementary
+errors exist but exploiting them buys ~1 point at most.
+
+### Three hard-won scientific observations
+
+1. **Fear recall is 6% (3/50) even WITH 1.66x class weighting** — the
+   strongest evidence yet that fear/disgust collapse is not a loss-
+   weighting problem: the classes are intrinsically unlearnable from
+   text (or their labels are noise). A negative result that kills an
+   obvious reviewer suggestion before it arrives.
+2. **R-Drop does not prevent memorization in LLM fine-tuning**:
+   IEMOCAP train loss hit 0.0137 by ep5 despite alpha=1.0; val peaked
+   ep3 (0.6128) then declined. Early stopping caught the peak.
+3. **Contamination control replicates**: named vs anonymized speakers
+   delta +0.0057 — small; the 7B model is not exploiting Friends
+   character names (consistent with baseline delta -0.003).
+
+### Reference points (published, their protocols)
+
+InstructERC-llama2-7B reports wF1 0.6915 (MELD) / 0.7139 (IEMOCAP) —
+single numbers, own protocol; see external-SOTA section for the
+comparability caveats. Our IEMOCAP ensemble (0.7023) approaches their
+7B number with a fraction of their pipeline complexity.
+
 ## MLM-verbalizer head — MELD COMPLETE (2026-12-16, single seed 42)
 
 First test of the hypothesis that ERC should use the pretrained MLM
@@ -487,10 +549,11 @@ context. Control anchors reproduce training-time test numbers exactly
 
 | instance | job | run names / artifacts | status |
 |---|---|---|---|
-| L4 #1 | clean-large 3-seed campaign | `final_three_seed_run_clean_large[_s100/_s2024]` | RUNNING — seed42 MELD val peaked 0.6916@ep4, dipped 0.6864@ep5 (cf. crashed pre-fix run: monotone climb to 0.6977@ep6; difference = bs8-vs-bs4 noise order, both healthy) |
-| A100 | Phase-8b max arm | `qwen25_7b_rd_cw_r64` | RUNNING — R-Drop+invsqrt+LoRA-r64+6ep; loss trajectory healthy at 15min in |
-| L4/T4 #2 | variant arms 7c/7d/combo | `clean_large_lc` / `clean_large_cw` / `clean_large_lc_cw` | RUNNING/queued |
-| same | verbalizer head (relaunch after audit fixes) | `verbalizer_large` | QUEUED — never completed once; see incident log |
+| L4 #1 | clean-large 3-seed campaign | `final_three_seed_run_clean_large[_s100/_s2024]` | **COMPLETE** — MELD 0.6597±.0042 / IEMOCAP 0.6810±.0022 |
+| A100 | Phase-8b max arm | `qwen25_7b_rd_cw_r64` | **COMPLETE** — null differentiation result; ensembles 0.6708/0.7023 |
+| L4 #1 | Phase-9 context diagnostics | `phase9_diagnostics_*` | **COMPLETE** — MELD shallow / IEMOCAP deep dissociation |
+| T4 | verbalizer head | `verbalizer_large` | MELD **COMPLETE** (0.6653 — matches 7B); IEMOCAP leg RUNNING |
+| L4/T4 #2 | variant arms 7c/7d/combo | `clean_large_lc` / `clean_large_cw` / `clean_large_lc_cw` | MELD legs complete (7c: 0.6580); IEMOCAP legs await tar-URL recovery pass |
 
 ## Operational incidents log (for KT — every failure encountered and its fix)
 
