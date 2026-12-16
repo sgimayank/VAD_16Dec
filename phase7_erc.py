@@ -102,6 +102,7 @@ P7_MODEL = os.environ.get('P7_MODEL', 'roberta-large')
 P7_SPK = os.environ.get('P7_SPK', 'auto')             # auto|names|relative
 P7_LC = os.environ.get('P7_LAYER_CONCAT', '0') in ('1', 'true', 'True')   # arm 7c
 P7_CW = os.environ.get('P7_CW', 'none')               # arm 7d: none|invsqrt|invfreq
+P7_PREFIX = os.environ.get('P7_PREFIX', '').strip('_')  # optional run-name prefix, e.g. final_three_seed_run
 assert P7_HEAD in ('clean', 'verbalizer', 'both')
 assert P7_SPK in ('auto', 'names', 'relative')
 assert P7_CW in ('none', 'invsqrt', 'invfreq')
@@ -609,7 +610,8 @@ def run_label(head, model_name):
             base += '_lc'
         if P7_CW != 'none':
             base += '_cw'
-    return base if SEED == 42 else f'{base}_s{SEED}'
+    name = base if SEED == 42 else f'{base}_s{SEED}'
+    return f'{P7_PREFIX}_{name}' if P7_PREFIX else name
 
 # ---------------- optimizer ----------------
 def find_layer_list(model, max_depth=5):
@@ -810,7 +812,7 @@ def run_finetune(tag, head, model_name, tr, va, te, samples, classes, l2i,
         f = P7 / tag / f'preds_{run_name}_{split_name}.csv'
         pv.to_csv(f, index=False); persist(f)
     meta = dict(run=run_name, dataset=tag, head=head, model=model_name,
-                seed=P7_SEED, layer_concat=bool(P7_LAYER_CONCAT), cw=P7_CW,
+                seed=SEED, layer_concat=bool(P7_LC), cw=P7_CW,
                 bs=bs, accum=accum, grad_ckpt=bool(use_ckpt),
                 epochs_ran=len(val_curve), best_epoch=best_ep,
                 val_curve=val_curve, test_metrics=met,
