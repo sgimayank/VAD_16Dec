@@ -643,6 +643,15 @@ def build_optimizer(model, lr_enc, head_params):
         L = len(layers)
         groups = []
         emb = getattr(enc, 'embeddings', None)
+        if emb is None:
+            # MLM wrapper (verbalizer): embeddings nested one level down,
+            # e.g. enc.roberta.embeddings — without this they land in the
+            # catch-all group at full lr instead of the LLRD-decayed rate
+            for sub in enc.children():
+                cand = getattr(sub, 'embeddings', None)
+                if cand is not None:
+                    emb = cand
+                    break
         if emb is not None:
             groups.append({'params': list(emb.parameters()),
                            'lr': lr_enc * (LLRD_DECAY ** L)})
